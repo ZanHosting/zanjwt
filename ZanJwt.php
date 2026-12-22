@@ -1,0 +1,999 @@
+<?php
+
+declare(strict_types=1);
+
+namespace ZanHosting\ZanJwt;
+
+use Uri\InvalidUriException;
+use ZanHosting\ZanCache\_interface\ZanCache;
+use ZanHosting\ZanCache\ZanCacheDetector;
+use ZanHosting\ZanCrypto\_enum\Algo;
+use ZanHosting\ZanCrypto\_enum\AlgoPair;
+use ZanHosting\ZanCrypto\JoseEcdsa;
+use ZanHosting\ZanCrypto\OpenSslUtils;
+use ZanHosting\ZanCrypto\SodiumUtils;
+use ZanHosting\ZanCurl\ZanCurl;
+use ZanHosting\ZanJwt\_dto\JwksKey;
+use ZanHosting\ZanJwt\_dto\OpenIdConfigDoc;
+use ZanHosting\ZanJwt\_dto\ValidateTokenResult;
+use ZanHosting\ZanJwt\_enum\JwtClaim;
+use ZanHosting\ZanLingo\_dto\LocalizedStringFolder;
+use ZanHosting\ZanLingo\_interface\LocalizedStringPackage;
+use ZanHosting\ZanLingo\definition\LocalizedStringMap;
+use ZanHosting\ZanUtils\ZanUtils;
+use function array_map;
+use function array_values;
+use function count;
+use function explode;
+use function hash_equals;
+use function in_array;
+use function is_array;
+use function is_int;
+use function is_string;
+use function sleep;
+use function str_starts_with;
+use function strlen;
+use function substr;
+use function time;
+
+/**
+ * Checks JWTs (RFC 7519): their claims, then their signature, with the
+ * issuer's published key or one the caller already trusts. An issuer's
+ * discovery document and key set are fetched as needed and kept in the
+ * cache for as long as its answer says (an hour when it does not); this
+ * object also keeps them for its own life, so build one per request.
+ * `nbf` and `iat` allow CLOCK_LEEWAY_SECONDS of clock leeway; `exp`
+ * stays strict. Making tokens is ZanJwtMinter's.
+ */
+final class ZanJwt implements LocalizedStringPackage
+{
+    /** Maximum accepted compact JWT length: 64 KiB fits large ML-DSA/composite tokens and claims while bounding decode work. */
+    private const int MAX_TOKEN_BYTES = 64 * 1024;
+
+    /**
+     * The most a discovery document or key set may be. 256 KiB leaves
+     * room for large key sets (including post-quantum algorithms) while
+     * bounding transfers; a reply past it is cut off at the transfer.
+     */
+    private const int LONGEST_WELL_KNOWN_BYTES = 256 * 1024;
+
+    /** What a refused issuer address says (publicIssOnly). */
+    public const string ADDRESS_NOT_PUBLIC = 'The issuer\'s address isn\'t public. If it\'s meant to be internal, pass `publicIssOnly: false` to `ZanJwt`, or `publicAddressesOnly: false` to the client that uses it.';
+
+    /** Where an OpenID Connect issuer publishes its metadata (OpenID Connect Discovery §4). */
+    public const string DISCOVERY_PATH = '/.well-known/openid-configuration';
+
+    /** Clock leeway in seconds allowed on `iat` and `nbf`; `exp` stays strict. */
+    public const int CLOCK_LEEWAY_SECONDS = 30;
+
+    /** How long a fetched document is kept when its answer does not say. */
+    private const int DEFAULT_CACHE_SECONDS = 3600;
+
+    private ZanCache $cache;
+
+    /**
+     * Request-local OpenID config docs keyed by trust mode and issuer.
+     *
+     * @var array<string, OpenIdConfigDoc>
+     */
+    private array $openIdConfigDocs = [];
+
+    /**
+     * Request-local JWKS maps: issuer cache identity (trust mode and
+     * issuer) → kid → JwksKey.
+     *
+     * @var array<string, array<string, JwksKey>>
+     */
+    private array $pubJwksByIss = [];
+
+    /**
+     * Request-local prepared verify material: "{$iss}\0{$kid}\0{$algoName}" →
+     * material.
+     *
+     * @var array<string, string>
+     */
+    private array $materialCache = [];
+
+    /** The owner of zanjwt's texts, its fields' descriptions (LocalizedStringMap::packageOwner()). */
+    public static function owner(): string
+    {
+        return LocalizedStringMap::packageOwner(
+            vendor: 'zanhosting',
+            package: 'zanjwt',
+        );
+    }
+
+    /** Where zanjwt's text enums and words are, for a ZanLingo catalog and a file store. */
+    public static function mapFolder(): LocalizedStringFolder
+    {
+        return new LocalizedStringFolder(
+            folder: __DIR__,
+            namespace: __NAMESPACE__,
+            words: __DIR__
+                . '/words',
+        );
+    }
+
+    /**
+     * Whether the last fetch of an issuer's document or keys was refused
+     * because its address is not a public one (publicIssOnly): read it
+     * after getOpenIdConfigDoc() or verifyToken() gave nothing, to tell
+     * that from an issuer that did not answer.
+     */
+    public bool $issuerAddressRefused = false;
+
+    /** The cache given, or the one ZanCacheDetector finds when none is. */
+    public function __construct(?ZanCache $cache = null)
+    {
+        $this->cache = $cache ?? ZanCacheDetector::detect();
+    }
+
+    /**
+     * Verify a JWT: structure → claims (iss/aud/exp/nbf/iat) → signature.
+     * `nbf` and `iat` allow CLOCK_LEEWAY_SECONDS of clock leeway; `exp`
+     * stays strict.
+     * Secure mode (default): expectedIss and expectedAud are required and
+     * must match the token. JWKS is loaded for the token iss after match.
+     * Insecure mode ($allowInsecureVerification = true): skips iss/aud
+     * matching (pass empty expected values). Still requires claim iss to
+     * fetch JWKS and verify the signature. For admin JWT dump tools and
+     * temporary break-glass only — never for production auth.
+     *
+     * @param string|null $token Compact JWT
+     * @param string $expectedIss Required issuer unless insecure (trailing
+     *     slash normalized)
+     * @param string|array $expectedAud Required audience unless insecure
+     *     (string or list)
+     * @param bool $allowInsecureVerification Skip iss/aud policy; trust token
+     *     iss for keys
+     * @param list<Algo|AlgoPair> $acceptedAlgos The algorithms the reader
+     *     takes a token signed with: those its issuer signs with now (one,
+     *     or two while it changes from one to another), so that a token
+     *     signed with any other key of the issuer's key set is refused,
+     *     before any key is fetched; a pair of signatures
+     *     (AlgoPair) only where the reader takes one. Empty takes none.
+     *
+     * @throws InvalidUriException
+     */
+    public function verifyToken(
+        ?string $token,
+        string $expectedIss,
+        string|array $expectedAud,
+        array $acceptedAlgos,
+        bool $publicIssOnly = true,
+        bool $allowInsecureVerification = false,
+    ): ValidateTokenResult {
+        $this->issuerAddressRefused = false;
+        $parsed = self::parse(token: $token);
+        if ($parsed instanceof ValidateTokenResult) {
+            return $parsed;
+        }
+        [
+            $headerEncoded,
+            $payloadEncoded,
+            $signatureEncoded,
+            $header,
+            $payload,
+            $sig,
+        ] = $parsed;
+
+        // Claim checks before JWKS (cheap reject)
+        $claims = $this->checkClaims(
+            header: $header,
+            payload: $payload,
+            expectedIss: $expectedIss,
+            expectedAud: $expectedAud,
+            allowInsecureVerification: $allowInsecureVerification,
+        );
+        if (is_string(
+            value: $claims,
+        )) {
+            return ValidateTokenResult::fail(
+                errorMessage: $claims,
+            );
+        }
+        if (!in_array(
+            needle: $claims['algo'],
+            haystack: $acceptedAlgos,
+            strict: true,
+        )) {
+            return ValidateTokenResult::fail(
+                errorMessage: 'The token\'s algorithm is not one this reader takes',
+            );
+        }
+
+        $pubKey = $this->getPublicKeyMaterial(
+            algo: $claims['algo'],
+            iss: $claims['iss'],
+            kid: $claims['kid'],
+            publicIssOnly: $publicIssOnly,
+        );
+        if (!$pubKey) {
+            return ValidateTokenResult::fail(
+                errorMessage: $this->issuerAddressRefused
+                    ? self::ADDRESS_NOT_PUBLIC
+                    : 'Failed to get public key',
+            );
+        }
+
+        $sigCheck = $this->verifySig(
+            algo: $claims['algo'],
+            data: "{$headerEncoded}.{$payloadEncoded}",
+            sig: $sig,
+            pubKey: $pubKey,
+        );
+        if (!$sigCheck) {
+            return ValidateTokenResult::fail(
+                errorMessage: 'Invalid signature',
+            );
+        }
+
+        return ValidateTokenResult::success(
+            header: $header,
+            payload: $payload,
+            signature: $signatureEncoded,
+        );
+    }
+
+    /**
+     * A token checked with a public key the caller already trusts, such
+     * as one registered for a client (RFC 7523): its algorithm must be
+     * the key's, and its issuer, audience and times are checked as
+     * verifyToken() checks them (CLOCK_LEEWAY_SECONDS on `nbf` and `iat`;
+     * `exp` stays strict). It need not name a key id.
+     *
+     * @param string $publicKey Verify material: EdDSA's raw 32 bytes, an
+     *     SPKI PEM for ES256, ES384, RS256 and ML-DSA, and for a pair the raw
+     *     public keys one after the other, as its key's `pub` holds them.
+     */
+    public function verifyTokenWithKey(
+        ?string $token,
+        string $expectedIss,
+        string|array $expectedAud,
+        Algo|AlgoPair $algo,
+        string $publicKey,
+    ): ValidateTokenResult {
+        $parsed = self::parse(token: $token);
+        if ($parsed instanceof ValidateTokenResult) {
+            return $parsed;
+        }
+        [
+            $headerEncoded,
+            $payloadEncoded,
+            $signatureEncoded,
+            $header,
+            $payload,
+            $sig,
+        ] = $parsed;
+        $claims = $this->checkClaims(
+            header: $header,
+            payload: $payload,
+            expectedIss: $expectedIss,
+            expectedAud: $expectedAud,
+            requireKeyId: false,
+        );
+        if (is_string(value: $claims)) {
+            return ValidateTokenResult::fail(errorMessage: $claims);
+        }
+        if ($claims['algo'] !== $algo) {
+            return ValidateTokenResult::fail(
+                errorMessage: "The token's algorithm is not its key's",
+            );
+        }
+        $signatureMatches = $this->verifySig(
+            algo: $algo,
+            data: "{$headerEncoded}.{$payloadEncoded}",
+            sig: $sig,
+            pubKey: $publicKey,
+        );
+        if (!$signatureMatches) {
+            return ValidateTokenResult::fail(errorMessage: 'Invalid signature');
+        }
+        return ValidateTokenResult::success(
+            header: $header,
+            payload: $payload,
+            signature: $signatureEncoded,
+        );
+    }
+
+    /**
+     * The algorithm a token's header names, before anything is checked:
+     * only for choosing which key a token must then be verified with;
+     * null when it is no token or names no algorithm ZanJwt knows.
+     */
+    public static function untrustedAlgorithm(string $token): Algo|AlgoPair|null
+    {
+        $parsed = self::parse(token: $token);
+        $alg = $parsed instanceof ValidateTokenResult
+            ? null
+            : $parsed[3]['alg'] ?? null;
+        return (
+            Algo::tryFromJoseName(name: $alg)
+                ?? AlgoPair::tryFromJoseName(name: $alg)
+        );
+    }
+
+    /**
+     * A token's claims as it states them, before anything is checked:
+     * only for finding the key a token must then be verified with, such
+     * as a client assertion's `iss`; null when it is no token.
+     *
+     * @return array<string, mixed>|null
+     */
+    public static function untrustedClaims(string $token): ?array
+    {
+        $parsed = self::parse(token: $token);
+        return $parsed instanceof ValidateTokenResult ? null : $parsed[4];
+    }
+
+    /**
+     * A compact token's parts, decoded but not yet trusted: the encoded
+     * header, claims and signature, then the header and claims as arrays
+     * and the raw signature; or why it is not a token.
+     *
+     * @return array{string, string, string, array<string, mixed>, array<string, mixed>, string}|ValidateTokenResult
+     */
+    private static function parse(?string $token): array|ValidateTokenResult
+    {
+        if (!$token) {
+            return ValidateTokenResult::fail(
+                errorMessage: 'Token missing',
+            );
+        }
+        if (strlen(string: $token) > self::MAX_TOKEN_BYTES) {
+            return ValidateTokenResult::fail(
+                errorMessage: 'Token exceeds maximum length',
+            );
+        }
+
+        $parts = explode(
+            separator: '.',
+            string: $token,
+        );
+        if (count(value: $parts) !== 3) {
+            return ValidateTokenResult::fail(
+                errorMessage: 'Missing required period separated parts',
+            );
+        }
+
+        [$headerEncoded, $payloadEncoded, $signatureEncoded] = $parts;
+
+        if ($headerEncoded === '') {
+            return ValidateTokenResult::fail(
+                errorMessage: 'Missing header',
+            );
+        }
+        if ($payloadEncoded === '') {
+            return ValidateTokenResult::fail(
+                errorMessage: 'Missing payload',
+            );
+        }
+
+        $headerDecoded =
+            ZanUtils::base64UrlDecode(
+                data: $headerEncoded,
+            );
+        if ($headerDecoded === null) {
+            return ValidateTokenResult::fail(
+                errorMessage: 'Failed to b64 decode header',
+            );
+        }
+
+        $payloadDecoded =
+            ZanUtils::base64UrlDecode(
+                data: $payloadEncoded,
+            );
+        if ($payloadDecoded === null) {
+            return ValidateTokenResult::fail(
+                errorMessage: 'Failed to b64 decode payload',
+            );
+        }
+
+        $header = ZanUtils::decodeJsonArray(json: $headerDecoded);
+        if ($header === null || $header === []) {
+            return ValidateTokenResult::fail(
+                errorMessage: 'Failed to JSON decode header',
+            );
+        }
+
+        $payload = ZanUtils::decodeJsonArray(json: $payloadDecoded);
+        if ($payload === null || $payload === []) {
+            return ValidateTokenResult::fail(
+                errorMessage: 'Failed to JSON decode payload',
+            );
+        }
+
+        $sig =
+            ZanUtils::base64UrlDecode(
+                data: $signatureEncoded,
+            );
+        if ($sig === null) {
+            return ValidateTokenResult::fail(
+                errorMessage: 'Failed to b64 decode signature',
+            );
+        }
+
+        return [
+            $headerEncoded,
+            $payloadEncoded,
+            $signatureEncoded,
+            $header,
+            $payload,
+            $sig,
+        ];
+    }
+
+    /**
+     * Claim policy: required fields → iss → aud → exp (strict) → nbf →
+     * iat (`nbf` and `iat` allow CLOCK_LEEWAY_SECONDS of clock leeway).
+     *
+     * @return array{algo: Algo|AlgoPair, kid: string, iss: string}|string Error message
+     */
+    private function checkClaims(
+        array $header,
+        array $payload,
+        string $expectedIss,
+        string|array $expectedAud,
+        bool $allowInsecureVerification = false,
+        ?int $now = null,
+        bool $requireKeyId = true,
+    ): array|string {
+        $now ??= time();
+
+        $algKey = 'alg';
+        $kidKey = 'kid';
+        $issKey = JwtClaim::ISS->value;
+        $audKey = JwtClaim::AUD->value;
+        $expKey = JwtClaim::EXP->value;
+
+        $alg = $header[$algKey] ?? null;
+        if (!is_string(value: $alg)) {
+            return 'Header: alg must be a string';
+        }
+        $kid = $header[$kidKey] ?? null;
+        if ($requireKeyId && !is_string(value: $kid)) {
+            return 'Header: kid must be a string';
+        }
+        $kid = is_string(value: $kid) ? $kid : '';
+
+        $iss = $payload[$issKey] ?? null;
+        if (!is_string(value: $iss)) {
+            return 'Payload: iss must be a string';
+        }
+        // aud required only when enforcing audience policy
+        if (!$allowInsecureVerification && !isset($payload[$audKey])) {
+            return 'Payload: aud is required';
+        }
+        $exp = $payload[$expKey] ?? null;
+        if (!is_int(value: $exp)) {
+            return 'Payload: exp must be an integer';
+        }
+
+        $algo = Algo::tryFromJoseName(name: $alg)
+            ?? AlgoPair::tryFromJoseName(name: $alg);
+        if (!$algo) {
+            return 'Unsupported JWT algorithm';
+        }
+
+        if (!$allowInsecureVerification) {
+            if (!hash_equals(
+                known_string: $iss,
+                user_string: $expectedIss,
+            )) {
+                return 'Issuer mismatch';
+            }
+
+            // aud — success if any expected audience is present in the claim list
+            $audClaim = $payload[$audKey];
+            $claimAuds =
+                self::normalizeAudienceList(
+                    aud: $audClaim,
+                );
+            if ($claimAuds === null) {
+                return 'Invalid audience claim';
+            }
+            $expectedAuds =
+                self::normalizeAudienceList(
+                    aud: $expectedAud,
+                );
+            if ($expectedAuds === null || $expectedAuds === []) {
+                return 'Invalid expected audience';
+            }
+            if (!self::audienceMatches(
+                claimAuds: $claimAuds,
+                expectedAuds: $expectedAuds,
+            )) {
+                return 'Audience mismatch';
+            }
+        }
+
+        // exp — reject if now >= exp (token dies at the exp second). No leeway.
+        if ($now >= $exp) {
+            return 'Token has expired';
+        }
+
+        // nbf — if present: reject if now + leeway < nbf.
+        $notBefore = $payload[JwtClaim::NBF->value] ?? null;
+        if ($notBefore !== null) {
+            if (!is_int(
+                value: $notBefore,
+            )) {
+                return 'Invalid nbf claim';
+            }
+            if ($now + self::CLOCK_LEEWAY_SECONDS < $notBefore) {
+                return 'Token not valid yet (nbf)';
+            }
+        }
+
+        // iat — if present: reject if iat > now + leeway (future issue).
+        $issuedAt = $payload[JwtClaim::IAT->value] ?? null;
+        if ($issuedAt !== null) {
+            if (!is_int(
+                value: $issuedAt,
+            )) {
+                return 'Invalid iat claim';
+            }
+            if ($issuedAt > $now + self::CLOCK_LEEWAY_SECONDS) {
+                return 'Token issued in the future (iat)';
+            }
+        }
+
+        return [
+            'algo' => $algo,
+            'kid' => $kid,
+            'iss' => $iss,
+        ];
+    }
+
+    /**
+     * @return list<string>|null Null when the claim is not a string or list of
+     *     strings
+     */
+    private static function normalizeAudienceList(mixed $aud): ?array
+    {
+        if (is_string(
+            value: $aud,
+        )) {
+            return [$aud];
+        }
+
+        if (!is_array(
+            value: $aud,
+        )) {
+            return null;
+        }
+
+        $out = [];
+        foreach ($aud as $item) {
+            if (!is_string(
+                value: $item,
+            )) {
+                return null;
+            }
+            $out[] = $item;
+        }
+
+        return $out;
+    }
+
+    /**
+     * @param list<string> $claimAuds
+     * @param list<string> $expectedAuds
+     */
+    private static function audienceMatches(
+        array $claimAuds,
+        array $expectedAuds,
+    ): bool {
+        foreach ($expectedAuds as $expected) {
+            foreach ($claimAuds as $claim) {
+                if (hash_equals(
+                    known_string: $expected,
+                    user_string: $claim,
+                )) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Resolve public key material for signature verification.
+     * EdDSA → raw public bytes; ES256/ES384/RS256/ML-DSA → SPKI PEM; a pair →
+     * its raw public keys one after the other.
+     */
+    private function getPublicKeyMaterial(
+        Algo|AlgoPair $algo,
+        string $iss,
+        string $kid,
+        bool $publicIssOnly,
+    ): ?string {
+        $issuerCacheIdentity = self::issuerCacheIdentity(
+            iss: $iss,
+            publicIssOnly: $publicIssOnly,
+        );
+        $cacheKey = "{$issuerCacheIdentity}\0{$kid}\0{$algo->name}";
+        if (isset($this->materialCache[$cacheKey])) {
+            return $this->materialCache[$cacheKey];
+        }
+
+        $jwks = $this->getPubJwks(
+            iss: $iss,
+            publicIssOnly: $publicIssOnly,
+        );
+        if (!$jwks) {
+            return null;
+        }
+
+        $key = $jwks[$kid] ?? null;
+        if (!$key) {
+            // Non-cached pull after key miss (rotation window)
+            $jwks = $this->getPubJwks(
+                iss: $iss,
+                publicIssOnly: $publicIssOnly,
+                checkCache: false,
+            );
+            if (!$jwks) {
+                return null;
+            }
+            $key = $jwks[$kid] ?? null;
+            if (!$key) {
+                return null;
+            }
+        }
+
+        if (!$key->fits(algo: $algo)) {
+            return null;
+        }
+
+        $material = JwtCrypto::jwkToVerifyMaterial(
+            algo: $algo,
+            key: $key,
+        );
+        if ($material === null) {
+            return null;
+        }
+
+        $this->materialCache[$cacheKey] = $material;
+        return $material;
+    }
+
+    /**
+     * @return array<string,JwksKey>|null
+     * @throws InvalidUriException
+     */
+    private function getPubJwks(
+        string $iss,
+        bool $publicIssOnly,
+        bool $checkCache = true,
+    ): ?array {
+        $issuerCacheIdentity = self::issuerCacheIdentity(
+            iss: $iss,
+            publicIssOnly: $publicIssOnly,
+        );
+        // v4: the cache keeps each key as a plain array (JwksKey::toArray()), which every cache can hold; a v3 entry holds objects.
+        $cacheKey = "ZanJwt:v4:Jwks:$issuerCacheIdentity";
+
+        if ($checkCache) {
+            if (isset($this->pubJwksByIss[$issuerCacheIdentity])) {
+                return $this->pubJwksByIss[$issuerCacheIdentity];
+            }
+            if ($this->checkJwksCache(
+                issuerCacheIdentity: $issuerCacheIdentity,
+                cacheKey: $cacheKey,
+            )) {
+                return $this->pubJwksByIss[$issuerCacheIdentity];
+            }
+        }
+
+        $oidDoc = $this->getOpenIdConfigDoc(
+            iss: $iss,
+            checkCache: $checkCache,
+            publicIssOnly: $publicIssOnly,
+        );
+        if (!isset($oidDoc->jwks_uri)) {
+            return null;
+        }
+
+        $response = $this->fetchWellKnown(
+            url: $oidDoc->jwks_uri,
+            publicIssOnly: $publicIssOnly,
+        );
+        if ($response === null) {
+            return null;
+        }
+
+        [$expSeconds, $doc] = $response;
+
+        $keys = $doc['keys'] ?? [];
+
+        if (
+            !is_array(
+                value: $keys,
+            )
+            || $keys === []
+        ) {
+            return null;
+        }
+
+        $pubJwks = [];
+        foreach ($keys as $key) {
+            $jwksKey = JwksKey::fromJson(key: $key);
+            if ($jwksKey !== null) {
+                $pubJwks[$jwksKey->kid] = $jwksKey;
+            }
+        }
+
+        if (empty($pubJwks)) {
+            return null;
+        }
+
+        $this->cache->set(
+            key: $cacheKey,
+            value: array_values(
+                array: array_map(
+                    callback: static fn(JwksKey $key): array => $key->toArray(),
+                    array: $pubJwks,
+                ),
+            ),
+            ttl: $expSeconds,
+        );
+
+        // Fresh JWKS may change material for a kid
+        $this->clearMaterialForIssuer(
+            issuerCacheIdentity: $issuerCacheIdentity,
+        );
+        $this->pubJwksByIss[$issuerCacheIdentity] = $pubJwks;
+        return $this->pubJwksByIss[$issuerCacheIdentity];
+    }
+
+    private function checkJwksCache(
+        string $issuerCacheIdentity,
+        string $cacheKey,
+    ): bool {
+        $kept = $this->cache->get(key: $cacheKey);
+        if (!is_array(value: $kept)) {
+            return false;
+        }
+        $pubJwks = [];
+        foreach ($kept as $key) {
+            $jwksKey = JwksKey::fromJson(key: $key);
+            if ($jwksKey !== null) {
+                $pubJwks[$jwksKey->kid] = $jwksKey;
+            }
+        }
+        if ($pubJwks === []) {
+            return false;
+        }
+        $this->pubJwksByIss[$issuerCacheIdentity] = $pubJwks;
+        return true;
+    }
+
+    public function getOpenIdConfigDoc(
+        string $iss,
+        bool $checkCache = true,
+        bool $publicIssOnly = true,
+    ): ?OpenIdConfigDoc {
+        $issuerCacheIdentity = self::issuerCacheIdentity(
+            iss: $iss,
+            publicIssOnly: $publicIssOnly,
+        );
+        // v4: the document gained ui_locales_supported, which a v3 entry lacks. v5: the cache keeps the document as a plain array (toArray()), which every cache can hold; a v4 entry holds an object.
+        $cacheKey = "ZanJwt:v5:OpenIdConfigDoc:$issuerCacheIdentity";
+
+        if ($checkCache) {
+            if (isset($this->openIdConfigDocs[$issuerCacheIdentity])) {
+                return $this->openIdConfigDocs[$issuerCacheIdentity];
+            }
+            if ($this->checkOpenIdCache(
+                issuerCacheIdentity: $issuerCacheIdentity,
+                cacheKey: $cacheKey,
+            )) {
+                return $this->openIdConfigDocs[$issuerCacheIdentity];
+            }
+        }
+
+        $configUrl = ZanUtils::buildUri(
+            baseUri: $iss,
+            extraPath: self::DISCOVERY_PATH,
+        );
+
+        $response = $this->fetchWellKnown(
+            url: $configUrl,
+            publicIssOnly: $publicIssOnly,
+        );
+        if ($response === null) {
+            return null;
+        }
+
+        [$expSeconds, $doc] = $response;
+
+        $dto = OpenIdConfigDoc::fromJson(document: $doc);
+        $this->cache->set(
+            key: $cacheKey,
+            value: $dto->toArray(),
+            ttl: $expSeconds,
+        );
+        $this->openIdConfigDocs[$issuerCacheIdentity] = $dto;
+        return $this->openIdConfigDocs[$issuerCacheIdentity];
+    }
+
+    private function checkOpenIdCache(
+        string $issuerCacheIdentity,
+        string $cacheKey,
+    ): bool {
+        $kept = $this->cache->get(key: $cacheKey);
+        if (!is_array(value: $kept)) {
+            return false;
+        }
+        $this->openIdConfigDocs[$issuerCacheIdentity] =
+            OpenIdConfigDoc::fromJson(
+                document: $kept,
+            );
+        return true;
+    }
+
+    /**
+     * @return array{0: int, 1: array}|null [ttl seconds, decoded JSON doc]
+     */
+    private function fetchWellKnown(
+        string $url,
+        bool $publicIssOnly,
+    ): ?array {
+        $curl = new ZanCurl(cache: $this->cache);
+        $this->issuerAddressRefused = false;
+
+        for ($i = 0; $i < 3; $i++) {
+            $response = $curl->sendRequest(
+                url: $url,
+                maxReturnBytes: self::LONGEST_WELL_KNOWN_BYTES,
+                publicDestinationOnly: $publicIssOnly,
+            );
+            if ($response->destinationRefused) {
+                // Not a network fault: no retry, and the caller can say why.
+                $this->issuerAddressRefused = true;
+                return null;
+            }
+            if ($response->isError()) {
+                sleep(
+                    seconds: 1,
+                );
+                continue;
+            }
+            if ($response->httpStatusCode !== 200) {
+                return null;
+            }
+
+            $doc = ZanUtils::decodeJsonArray(json: $response->body);
+            if ($doc === null || $doc === []) {
+                return null;
+            }
+
+            $seconds = $curl->getCacheExpirationSec();
+            return [
+                $seconds === 0 ? self::DEFAULT_CACHE_SECONDS : $seconds,
+                $doc,
+            ];
+        }
+
+        return null;
+    }
+
+    private static function issuerCacheIdentity(
+        string $iss,
+        bool $publicIssOnly,
+    ): string {
+        return ($publicIssOnly ? 'public:' : 'standard:') . $iss;
+    }
+
+    private function clearMaterialForIssuer(
+        string $issuerCacheIdentity,
+    ): void {
+        $prefix = "{$issuerCacheIdentity}\0";
+        foreach ($this->materialCache as $key => $_) {
+            if (str_starts_with(
+                haystack: $key,
+                needle: $prefix,
+            )) {
+                unset($this->materialCache[$key]);
+            }
+        }
+    }
+
+    private function verifySig(
+        Algo|AlgoPair $algo,
+        string $data,
+        string $sig,
+        string $pubKey,
+    ): bool {
+        if ($algo instanceof AlgoPair) {
+            return $this->verifyPair(
+                pair: $algo,
+                data: $data,
+                sig: $sig,
+                pubKey: $pubKey,
+            );
+        }
+        return match ($algo) {
+            Algo::EdDSA => SodiumUtils::verifyDetached(
+                signature: $sig,
+                message: $data,
+                publicKey: $pubKey,
+            ),
+            // A JOSE ECDSA signature is R and S at the curve's length each (RFC 7518 §3.4); any other length is refused before OpenSSL reads it.
+            Algo::ES256, Algo::ES384 => strlen(string: $sig)
+            === $algo->joseEcdsaSignatureLength()
+                && OpenSslUtils::verifyData(
+                    data: $data,
+                    signature: JoseEcdsa::joseToDer(
+                        raw: $sig,
+                    ),
+                    publicKey: $pubKey,
+                    algo: $algo,
+                ),
+            Algo::RS256, Algo::ML_DSA_44, Algo::ML_DSA_65, Algo::ML_DSA_87 => OpenSslUtils::verifyData(
+                data: $data,
+                signature: $sig,
+                publicKey: $pubKey,
+                algo: $algo,
+            ),
+        };
+    }
+
+    /**
+     * Whether both signatures of a pair check, each with its own key:
+     * the signature and the key are each the first part followed by the
+     * second, at the pair's fixed lengths. The cheaper second (Ed25519)
+     * is checked first.
+     */
+    private function verifyPair(
+        AlgoPair $pair,
+        string $data,
+        string $sig,
+        string $pubKey,
+    ): bool {
+        $firstSignatureLength = $pair->firstSignatureLength();
+        $firstKeyLength = $pair->firstPublicKeyLength();
+        $wellFormed =
+            strlen(string: $sig)
+                === $firstSignatureLength + $pair->secondSignatureLength()
+            && strlen(string: $pubKey)
+                === $firstKeyLength + $pair->secondPublicKeyLength();
+        if (!$wellFormed) {
+            return false;
+        }
+        $secondKey = JwtCrypto::rawToVerifyMaterial(
+            algo: $pair->second(),
+            publicKey: substr(string: $pubKey, offset: $firstKeyLength),
+        );
+        $firstKey = JwtCrypto::rawToVerifyMaterial(
+            algo: $pair->first(),
+            publicKey: substr(
+                string: $pubKey,
+                offset: 0,
+                length: $firstKeyLength,
+            ),
+        );
+        return (
+            $secondKey !== null
+                && $firstKey !== null
+                && $this->verifySig(
+                    algo: $pair->second(),
+                    data: $data,
+                    sig: substr(string: $sig, offset: $firstSignatureLength),
+                    pubKey: $secondKey,
+                )
+                && $this->verifySig(
+                    algo: $pair->first(),
+                    data: $data,
+                    sig: substr(
+                        string: $sig,
+                        offset: 0,
+                        length: $firstSignatureLength,
+                    ),
+                    pubKey: $firstKey,
+                )
+        );
+    }
+}

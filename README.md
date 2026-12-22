@@ -1,0 +1,116 @@
+# zanjwt
+
+`zanjwt` is a PHP library for minting and verifying JSON Web Tokens (JWTs) and for fetching OpenID Connect discovery documents and JWKS key sets. Use it in PHP services and applications that issue signed tokens or verify tokens from an OpenID Connect provider, including services adopting post-quantum signatures. It supports `EdDSA`, `ES256`, `ES384`, `RS256`, `ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87`, and the composite `AlgoPair::ML_DSA_87_ED25519`.
+
+## Installation
+
+```sh
+composer require zanhosting/zanjwt
+```
+
+Requires PHP 8.5 or newer with the extensions `ctype`, `curl`, `filter`, `hash`, `json`, `mbstring`, `openssl`, and `sodium`.
+
+## Usage
+
+### Verifying a JWT using OpenID Connect discovery and JWKS
+
+```php
+use ZanHosting\ZanCrypto\_enum\Algo;
+use ZanHosting\ZanJwt\ZanJwt;
+
+$jwt = new ZanJwt();
+$result = $jwt->verifyToken(
+    token: $compactToken,
+    expectedIss: 'https://issuer.example',
+    expectedAud: 'my-client-id',
+    acceptedAlgos: [Algo::EdDSA, Algo::ES256],
+);
+
+if ($result->isValid()) {
+    $claims = $result->data;
+} else {
+    $reason = $result->errorMessage;
+}
+```
+
+`verifyToken()` fetches the issuer's discovery document and signing keys from `expectedIss`. By default (`publicIssOnly: true`), it connects only to public destinations: HTTPS on port 443, resolved by DNS name rather than an IP literal, with no proxy. Redirects are never followed, regardless of this setting. This default protects your service when the issuer URL comes from untrusted or user-supplied input. **If you need to verify tokens from an internal issuer, such as your own server on a private network, pass `publicIssOnly: false` by name:**
+
+```php
+$result = $jwt->verifyToken(
+    token: $compactToken,
+    expectedIss: 'https://sso.internal.example',
+    expectedAud: 'my-client-id',
+    acceptedAlgos: [Algo::EdDSA, Algo::ES256],
+    publicIssOnly: false,
+);
+```
+
+If the issuer's address isn't public, `verifyToken()` stops immediately without retrying and returns the error message: "The issuer's address isn't public. If it's meant to be internal, pass `publicIssOnly: false` to `ZanJwt`, or `publicAddressesOnly: false` to the client that uses it."
+
+### Verifying a JWT with a known public key
+
+```php
+use ZanHosting\ZanCrypto\_enum\Algo;
+use ZanHosting\ZanJwt\ZanJwt;
+
+$jwt = new ZanJwt();
+$result = $jwt->verifyTokenWithKey(
+    token: $compactToken,
+    expectedIss: 'https://issuer.example',
+    expectedAud: 'my-client-id',
+    algo: Algo::EdDSA,
+    publicKey: $rawEd25519PublicKey,
+);
+```
+
+**Key formats:** For `Algo::EdDSA`, pass libsodium's raw 32-byte public key, and use libsodium's 64-byte secret key as the signing key's `secret` (shown below). A 32-byte seed is rejected with a `SodiumException` ("An Ed25519 secret key is 64 bytes"). You can generate both keys with libsodium:
+
+```php
+$pair = sodium_crypto_sign_keypair();
+$ed25519SecretKeyBytes = sodium_crypto_sign_secretkey($pair); // 64 bytes
+$rawEd25519PublicKey = sodium_crypto_sign_publickey($pair);   // 32 bytes
+```
+
+For `ES256`, `ES384`, and `RS256`, pass the public key as an SPKI PEM string (`-----BEGIN PUBLIC KEY-----`, as returned by `openssl_pkey_get_details()['key']`). For signing, pass the PKCS#8 private key as raw DER bytes (the base64-decoded body of a `-----BEGIN PRIVATE KEY-----` PEM block).
+
+### Minting a JWT with a local signing key
+
+```php
+use ZanHosting\ZanCrypto\_enum\Algo;
+use ZanHosting\ZanJwt\ZanJwtMinter;
+use ZanHosting\ZanJwt\_dto\SigningKey;
+
+$key = new SigningKey(
+    algo: Algo::EdDSA,
+    keyId: 'key-2026-01',
+    secret: $ed25519SecretKeyBytes,
+);
+
+$token = ZanJwtMinter::mintToken(
+    signingKey: $key,
+    claims: [
+        'iss' => 'https://issuer.example',
+        'sub' => 'user-123',
+        'aud' => 'my-client-id',
+    ],
+    lifetimeSeconds: 300,
+    type: 'at+jwt', // an access token's `typ` (RFC 9068); the default is 'JWT'
+);
+```
+
+The `keyId` on `SigningKey` is written to the token's `kid` header so verifiers can locate the matching public key.
+
+## Main components
+
+- `ZanJwt`: Verifies compact JWTs against an OpenID Connect issuer's JWKS (`verifyToken()`) or a caller-supplied public key (`verifyTokenWithKey()`), fetches and caches discovery documents (`getOpenIdConfigDoc()`), and provides unverified inspection helpers (`untrustedAlgorithm()` and `untrustedClaims()`).
+- `ZanJwtMinter`: Mints and signs compact JWTs using either a local `SigningKey` (`mintToken()`) or an external `StatementSigner` or `FallbackStatementSigner` (`mintTokenWith()` and `signToken()`).
+- `JwtCrypto`: Converts JWK entries and raw public keys into verification keys and formats public keys for JWK publication.
+- `_dto\JwksKey`, `_dto\OpenIdConfigDoc`, `_dto\RegisteredClaims`, `_dto\SigningKey`, and `_dto\ValidateTokenResult`: Value objects representing JWKS keys, discovery metadata, standard claims, signing keys, and verification results.
+- `_enum\JwksKeyField`, `_enum\JwtClaim`, and `_enum\OpenIdConfigurationField`: Enums for JWK fields, JWT claims, and OpenID Connect configuration fields.
+- `_interface\StatementSigner` and `_interface\FallbackStatementSigner`: Interfaces for delegating signing to an external signer.
+
+## Security, contributing, and license
+
+- **Security:** To report a vulnerability privately, follow the instructions in [SECURITY.md](SECURITY.md).
+- **Contributing:** See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
+- **License:** Licensed under the [Apache License 2.0](LICENSE).

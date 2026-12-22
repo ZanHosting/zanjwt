@@ -1,0 +1,37 @@
+{
+  "name": "zanhosting/zanjwt",
+  "description": "JWT minting and verification for PHP, with OpenID Connect discovery and JWKS fetching.",
+  "homepage": "https://zanhosting.com/",
+  "type": "library",
+  "license": "Apache-2.0",
+  "authors": [
+    {
+      "name": "ZanHosting Corporation",
+      "homepage": "https://zanhosting.com/"
+    }
+  ],
+  "require": {
+    "php": ">=8.5",
+    "ext-hash": "*",
+    "ext-json": "*",
+    "ext-openssl": "*",
+    "zanhosting/zancache": "^0.1",
+    "zanhosting/zancrypto": "^0.1",
+    "zanhosting/zancurl": "^0.1",
+    "zanhosting/zanlingo": "^0.1",
+    "zanhosting/zanutils": "^0.1"
+  },
+  "autoload": {
+    "psr-4": {
+      "ZanHosting\\ZanJwt\\": ""
+    }
+  },
+  "extra": {
+    "branch-alias": {
+      "dev-main": "0.1.x-dev"
+    }
+  },
+  "config": {
+    "sort-packages": true
+  }
+}
