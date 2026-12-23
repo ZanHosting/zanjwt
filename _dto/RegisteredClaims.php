@@ -7,9 +7,9 @@ namespace ZanHosting\ZanJwt\_dto;
 use ZanHosting\ZanJwt\_enum\JwtClaim;
 
 /**
- * The registered claims (RFC 7519 §4.1) every verified token carries:
- * who issued it, about whom, for whom, when, until when, and its id.
- * A token kind's claims extend this with its own.
+ * Standard registered JWT claims (RFC 7519 §4.1) present on every verified
+ * token: issuer, subject, audience, issued-at, expiration, and optional token ID.
+ * Specific token types extend this class with their own claims.
  */
 abstract readonly class RegisteredClaims
 {

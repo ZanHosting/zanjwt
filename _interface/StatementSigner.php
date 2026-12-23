@@ -8,21 +8,19 @@ use ZanHosting\ZanCrypto\_enum\Algo;
 use ZanHosting\ZanCrypto\_enum\AlgoPair;
 
 /**
- * What signs a token with a private key held outside this worker's
- * memory, for ZanJwtMinter::mintTokenWith(): a key file, a TPM, or a key
- * service such as an HSM. A program's statements (private_key_jwt, RFC
- * 7523) are signed this way, with the key its credential names.
+ * Signs tokens using a private key held outside PHP memory (such as a key
+ * file, TPM, or HSM) for `ZanJwtMinter::mintTokenWith()`, including RFC 7523
+ * `private_key_jwt` client assertions.
  */
 interface StatementSigner
 {
-    /** The algorithm the signatures are made with, or the pair of them: the credential's. */
+    /** Returns the credential's signing algorithm or algorithm pair. */
     public function algo(): Algo|AlgoPair;
 
     /**
-     * The raw signature over a statement's signing input, as JWS takes it
-     * (DER for ES256, which the minter turns into JOSE form; for a pair,
-     * both signatures as AlgoPair lays them out); null when the signer
-     * cannot sign now.
+     * Returns the raw JWS signature over the signing input (DER for ES256,
+     * which the minter converts to JOSE format; concatenated signatures for
+     * an AlgoPair), or null if signing is currently unavailable.
      */
     public function sign(string $signingInput): ?string;
 }

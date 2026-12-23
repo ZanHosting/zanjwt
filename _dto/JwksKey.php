@@ -11,11 +11,10 @@ use function is_array;
 use function is_string;
 
 /**
- * A public key as a JSON Web Key Set lists it (RFC 7517): its id, type
- * and the algorithm it names, if any (Microsoft's name none), then the
- * numbers of its kind, an OKP or EC key's curve and point, an RSA
- * key's modulus and exponent, or an AKP key's public key (RFC 9964, for
- * ML-DSA), each base64url.
+ * Public key entry from a JSON Web Key Set (RFC 7517): key ID, type, optional
+ * algorithm (Microsoft omits `alg`), and base64url-encoded key parameters
+ * (OKP/EC curve and coordinates, RSA modulus/exponent, or AKP `pub` for ML-DSA
+ * per RFC 9964).
  */
 final readonly class JwksKey
 {
@@ -33,9 +32,8 @@ final readonly class JwksKey
     ) {}
 
     /**
-     * A key from an issuer's key set; null when it is not one a token can
-     * be checked with, since its id or type is not text. A number that is
-     * not text counts as absent.
+     * Parses a JWK entry from an issuer's JWKS. Returns null if `kid` or `kty`
+     * is missing or not a string; non-string key parameters are treated as absent.
      */
     public static function fromJson(mixed $key): ?self
     {
@@ -64,8 +62,8 @@ final readonly class JwksKey
     }
 
     /**
-     * The key as a JSON Web Key lists it, for a cache that keeps plain
-     * values only: fromJson() builds the same key from it.
+     * Serializes the key as a plain JWK array suitable for caching; `fromJson()`
+     * reconstructs an identical key from it.
      *
      * @return array<string, string|null>
      */
@@ -86,11 +84,10 @@ final readonly class JwksKey
     }
 
     /**
-     * Whether a token signed with `algo` may be checked with this key:
-     * the algorithm the key names, or, as a key need not name one (RFC
-     * 7517 section 4.4), the type and curve that algorithm's keys have.
-     * An AKP key must name its algorithm (RFC 9964 §2), so one that does
-     * not fits none; a pair's key is an AKP key that names the pair.
+     * Returns true if this key may verify tokens signed with `$algo`,
+     * checking its explicit `alg` (if present) or falling back to matching
+     * key type and curve (RFC 7517 §4.4). AKP keys must explicitly name their
+     * algorithm (RFC 9964 §2), including AlgoPair keys.
      */
     public function fits(Algo|AlgoPair $algo): bool
     {

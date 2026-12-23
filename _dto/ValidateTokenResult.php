@@ -6,10 +6,10 @@ namespace ZanHosting\ZanJwt\_dto;
 
 /**
  * Outcome of JWT verification.
- * On failure: only errorMessage is set; header/payload/signature/data stay
- * null
- * so callers cannot accidentally treat untrusted parse output as verified
- * claims. On success: errorMessage is null and all token fields are populated.
+ * On failure, only `$errorMessage` is set while `$header`, `$payload`,
+ * `$signature`, and `$data` remain null so callers cannot accidentally treat
+ * untrusted parse output as verified claims. On success, `$errorMessage` is
+ * null and all token fields are populated.
  */
 final class ValidateTokenResult
 {

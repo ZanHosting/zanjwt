@@ -10,8 +10,8 @@ use ZanHosting\ZanLingo\_interface\LocalizedString;
 use ZanHosting\ZanUtils\_interface\Field;
 
 /**
- * A discovery document's fields (OpenID Connect Discovery §3), both as
- * published by an issuer and as read into OpenIdConfigDoc.
+ * OpenID Connect Discovery document fields (Discovery §3), both as published
+ * by an issuer and as parsed into `OpenIdConfigDoc`.
  */
 #[PackageTexts(ZanJwt::class)]
 enum OpenIdConfigurationField: string implements Field, LocalizedString
@@ -38,4 +38,6 @@ enum OpenIdConfigurationField: string implements Field, LocalizedString
     case ID_TOKEN_SIGNING_ALG_VALUES_SUPPORTED = 'id_token_signing_alg_values_supported';
     case CLIENT_ID_METADATA_DOCUMENT_SUPPORTED = 'client_id_metadata_document_supported';
     case AUTHORIZATION_RESPONSE_ISS_PARAMETER_SUPPORTED = 'authorization_response_iss_parameter_supported';
+    case REQUEST_PARAMETER_SUPPORTED = 'request_parameter_supported';
+    case REQUEST_URI_PARAMETER_SUPPORTED = 'request_uri_parameter_supported';
 }

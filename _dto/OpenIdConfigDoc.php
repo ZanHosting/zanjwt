@@ -9,22 +9,21 @@ use function is_array;
 use function is_string;
 
 /**
- * An issuer's discovery document (OpenID Connect Discovery §3), as far as
- * ZanJwt and OpenID Connect clients read it. The document is the issuer's to write, so a field that
- * is not text counts as absent, and a list keeps only its text entries:
- * what a caller needs and does not find is its own refusal, never a
- * TypeError.
+ * Subset of an OpenID Connect Discovery document (Discovery §3) used by
+ * ZanJwt and OIDC clients. Non-string fields are treated as absent and lists
+ * keep only string entries so malformed issuer metadata fails with explicit
+ * checks rather than TypeErrors.
  */
 final readonly class OpenIdConfigDoc
 {
     /**
      * @param list<string> $id_token_signing_alg_values_supported
      * @param list<string> $code_challenge_methods_supported
-     * @param list<string> $token_endpoint_auth_methods_supported How a
-     *     client may prove itself at the token endpoint; empty when the
-     *     document does not say, which RFC 8414 reads as HTTP Basic.
-     * @param list<string> $ui_locales_supported The languages the issuer
-     *     draws its pages in, as BCP 47 tags; empty when it does not say.
+     * @param list<string> $token_endpoint_auth_methods_supported Client
+     *     authentication methods supported at the token endpoint; empty if
+     *     omitted (RFC 8414 defaults to HTTP Basic).
+     * @param list<string> $ui_locales_supported Supported UI locales as
+     *     BCP 47 tags; empty if omitted.
      */
     public function __construct(
         public ?string $issuer,
@@ -32,7 +31,7 @@ final readonly class OpenIdConfigDoc
         public ?string $token_endpoint,
         public ?string $introspection_endpoint,
         public ?string $end_session_endpoint,
-        /** ZanAuth's own: the person's account page at the issuer. */ public ?string $za_account_endpoint,
+        /** ZanAuth extension: URL of the user's hosted account page. */ public ?string $za_account_endpoint,
         public ?string $jwks_uri,
         public array $id_token_signing_alg_values_supported,
         public array $code_challenge_methods_supported,
@@ -92,8 +91,8 @@ final readonly class OpenIdConfigDoc
     }
 
     /**
-     * The document as an issuer publishes it, for a cache that keeps plain
-     * values only: fromJson() builds the same document from it.
+     * Serializes the document as a plain array suitable for caching;
+     * `fromJson()` reconstructs an identical instance from it.
      *
      * @return array<string, string|list<string>|null>
      */

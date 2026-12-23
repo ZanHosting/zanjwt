@@ -50,6 +50,8 @@ return [
                     'ID_TOKEN_SIGNING_ALG_VALUES_SUPPORTED' => 'The algorithms an app can choose for its ID tokens. Each app\'s tokens are signed with its chosen algorithm, which is EdDSA by default.',
                     'CLIENT_ID_METADATA_DOCUMENT_SUPPORTED' => 'Whether an app may use the HTTPS URL of its client ID metadata document as its client ID, without registering.',
                     'AUTHORIZATION_RESPONSE_ISS_PARAMETER_SUPPORTED' => 'Whether the redirect back from authorize includes iss alongside code and state (RFC 9207).',
+                    'REQUEST_PARAMETER_SUPPORTED' => 'Whether authorize accepts a request object in the request parameter (OpenID Connect Core §6.1). If false, a request that sends one is refused with request_not_supported.',
+                    'REQUEST_URI_PARAMETER_SUPPORTED' => 'Whether authorize accepts a request_uri that points to a request object (OpenID Connect Core §6.2). If false, a request that sends one is refused with request_uri_not_supported.',
                 ],
             ],
         ],

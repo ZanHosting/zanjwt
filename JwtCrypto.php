@@ -25,11 +25,11 @@ use const STR_PAD_LEFT;
 final class JwtCrypto
 {
     /**
-     * A public key as a key set publishes it.
+     * Converts a public key into a JWK suitable for publishing in a JWKS.
      *
-     * @param string $publicKey EdDSA's raw 32 bytes; ML-DSA's raw public
-     *     key; an SPKI DER for ES256, ES384 and RS256; a pair's raw public
-     *     keys one after the other.
+     * @param string $publicKey Raw 32-byte key for EdDSA, raw public key for
+     *     ML-DSA, SPKI DER for ES256/ES384/RS256, or concatenated raw public
+     *     keys for an AlgoPair.
      */
     public static function publishedKey(
         string $keyId,
@@ -37,7 +37,7 @@ final class JwtCrypto
         string $publicKey,
     ): JwksKey {
         if ($algo instanceof AlgoPair) {
-            // An AKP key, as the IETF's composite keys are listed.
+            // Encode as an AKP key matching the IETF composite key layout.
             return new JwksKey(
                 kid: $keyId,
                 kty: $algo->jwtKeyType(),
@@ -55,7 +55,7 @@ final class JwtCrypto
             );
         }
         if ($algo->isMlDsa()) {
-            // RFC 9964 §2: kty AKP, the algorithm named, the key as pub.
+            // RFC 9964 §2: key type AKP with explicit `alg` and raw key in `pub`.
             return new JwksKey(
                 kid: $keyId,
                 kty: $algo->jwtKeyType(),
@@ -84,7 +84,7 @@ final class JwtCrypto
 
         $coordinateLength = $algo->ecCoordinateLength();
         if ($coordinateLength !== null) {
-            // Each coordinate at the curve's full length (RFC 7518 §6.2.1.2): OpenSSL drops leading zero bytes.
+            // Left-pad coordinates to full curve width (RFC 7518 §6.2.1.2) because OpenSSL omits leading zeros.
             return new JwksKey(
                 kid: $keyId,
                 kty: $algo->jwtKeyType(),
@@ -123,11 +123,10 @@ final class JwtCrypto
     }
 
     /**
-     * Convert a JWK into the public material form used by signature verify.
+     * Converts a JWK into the public key format expected by signature verification:
      * - EdDSA: raw 32-byte public key
      * - ES256 / ES384 / RS256 / ML-DSA: SPKI PEM
-     * - a pair: its raw public keys one after the other, as `pub` holds
-     *   them, of the pair's length
+     * - AlgoPair: concatenated raw public keys matching the pair's total length
      */
     public static function jwkToVerifyMaterial(
         Algo|AlgoPair $algo,
@@ -164,10 +163,10 @@ final class JwtCrypto
     }
 
     /**
-     * A raw public key, as a pair's key holds each of its two, in the form
-     * a signature is checked with: EdDSA's 32 bytes as they are, ML-DSA's
-     * as an SPKI PEM; null when it is not that algorithm's length, or
-     * for an algorithm whose keys a pair does not hold raw.
+     * Converts a raw public key (such as one half of an AlgoPair) into
+     * verification format: raw 32 bytes for EdDSA, or SPKI PEM for ML-DSA.
+     * Returns null if the byte length does not match or the algorithm does
+     * not store raw keys in pairs.
      */
     public static function rawToVerifyMaterial(Algo $algo, string $publicKey): ?string
     {
@@ -180,7 +179,7 @@ final class JwtCrypto
         return $der === null ? null : OpenSslUtils::der2PemPub(der: $der);
     }
 
-    /** An AKP key's `pub` → SPKI PEM; null when it is not that algorithm's length. */
+    /** Converts an AKP JWK's `pub` field to SPKI PEM, or returns null if the length does not match. */
     public static function jwkToPubKeyPemMlDsa(Algo $algo, JwksKey $key): ?string
     {
         $publicKey = $key->pub === null
@@ -204,9 +203,9 @@ final class JwtCrypto
     }
 
     /**
-     * An ES256 (P-256) or ES384 (P-384) JWK (x, y) → SPKI PEM. Expects
-     * base64url x and y; pads each to the curve's coordinate length,
-     * since some sources leave out leading zero bytes.
+     * Converts an ES256 (P-256) or ES384 (P-384) JWK (`x`, `y`) to SPKI PEM.
+     * Expects base64url-encoded coordinates and left-pads each to full curve
+     * width because some issuers omit leading zero bytes.
      */
     public static function jwkToPubKeyPemEc(Algo $algo, JwksKey $key): ?string
     {

@@ -1,6 +1,6 @@
 {
   "name": "zanhosting/zanjwt",
-  "description": "JWT minting and verification for PHP, with OpenID Connect discovery and JWKS fetching.",
+  "description": "JWT minting and verification for PHP with OpenID Connect discovery and JWKS fetching.",
   "homepage": "https://zanhosting.com/",
   "type": "library",
   "license": "Apache-2.0",

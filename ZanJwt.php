@@ -37,13 +37,13 @@ use function substr;
 use function time;
 
 /**
- * Checks JWTs (RFC 7519): their claims, then their signature, with the
- * issuer's published key or one the caller already trusts. An issuer's
- * discovery document and key set are fetched as needed and kept in the
- * cache for as long as its answer says (an hour when it does not); this
- * object also keeps them for its own life, so build one per request.
- * `nbf` and `iat` allow CLOCK_LEEWAY_SECONDS of clock leeway; `exp`
- * stays strict. Making tokens is ZanJwtMinter's.
+ * Verifies JWTs (RFC 7519): validates claims first, then verifies the
+ * signature using the issuer's published key or a caller-trusted key.
+ * Discovery documents and JWKS sets are fetched as needed and cached per the
+ * response TTL (defaulting to one hour). Because this instance also caches
+ * them in memory for its lifetime, instantiate one per request. `nbf` and
+ * `iat` allow CLOCK_LEEWAY_SECONDS of skew; `exp` is enforced strictly. Use
+ * ZanJwtMinter to create tokens.
  */
 final class ZanJwt implements LocalizedStringPackage
 {
@@ -51,22 +51,22 @@ final class ZanJwt implements LocalizedStringPackage
     private const int MAX_TOKEN_BYTES = 64 * 1024;
 
     /**
-     * The most a discovery document or key set may be. 256 KiB leaves
-     * room for large key sets (including post-quantum algorithms) while
-     * bounding transfers; a reply past it is cut off at the transfer.
+     * Maximum accepted size for a discovery document or JWKS response.
+     * 256 KiB accommodates large key sets (including post-quantum keys) while
+     * bounding transfers; oversized responses are aborted mid-transfer.
      */
     private const int LONGEST_WELL_KNOWN_BYTES = 256 * 1024;
 
-    /** What a refused issuer address says (publicIssOnly). */
+    /** Error message returned when `publicIssOnly` rejects an issuer URL. */
     public const string ADDRESS_NOT_PUBLIC = 'The issuer\'s address isn\'t public. If it\'s meant to be internal, pass `publicIssOnly: false` to `ZanJwt`, or `publicAddressesOnly: false` to the client that uses it.';
 
-    /** Where an OpenID Connect issuer publishes its metadata (OpenID Connect Discovery §4). */
+    /** Well-known path where OpenID Connect issuers publish metadata (Discovery §4). */
     public const string DISCOVERY_PATH = '/.well-known/openid-configuration';
 
     /** Clock leeway in seconds allowed on `iat` and `nbf`; `exp` stays strict. */
     public const int CLOCK_LEEWAY_SECONDS = 30;
 
-    /** How long a fetched document is kept when its answer does not say. */
+    /** Default cache TTL in seconds when the issuer response does not specify one. */
     private const int DEFAULT_CACHE_SECONDS = 3600;
 
     private ZanCache $cache;
@@ -94,7 +94,7 @@ final class ZanJwt implements LocalizedStringPackage
      */
     private array $materialCache = [];
 
-    /** The owner of zanjwt's texts, its fields' descriptions (LocalizedStringMap::packageOwner()). */
+    /** Owner identifier for zanjwt's localized field descriptions (LocalizedStringMap::packageOwner()). */
     public static function owner(): string
     {
         return LocalizedStringMap::packageOwner(
@@ -103,7 +103,7 @@ final class ZanJwt implements LocalizedStringPackage
         );
     }
 
-    /** Where zanjwt's text enums and words are, for a ZanLingo catalog and a file store. */
+    /** Returns zanjwt's text enums and words folder for a ZanLingo catalog and file store. */
     public static function mapFolder(): LocalizedStringFolder
     {
         return new LocalizedStringFolder(
@@ -115,14 +115,14 @@ final class ZanJwt implements LocalizedStringPackage
     }
 
     /**
-     * Whether the last fetch of an issuer's document or keys was refused
-     * because its address is not a public one (publicIssOnly): read it
-     * after getOpenIdConfigDoc() or verifyToken() gave nothing, to tell
-     * that from an issuer that did not answer.
+     * True when the most recent metadata or JWKS fetch was rejected because
+     * the issuer URL is not public (`publicIssOnly`). Check this after
+     * `getOpenIdConfigDoc()` or `verifyToken()` fails to distinguish a blocked
+     * address from an unreachable issuer.
      */
     public bool $issuerAddressRefused = false;
 
-    /** The cache given, or the one ZanCacheDetector finds when none is. */
+    /** Uses the provided cache, or falls back to ZanCacheDetector::detect(). */
     public function __construct(?ZanCache $cache = null)
     {
         $this->cache = $cache ?? ZanCacheDetector::detect();
@@ -146,12 +146,11 @@ final class ZanJwt implements LocalizedStringPackage
      *     (string or list)
      * @param bool $allowInsecureVerification Skip iss/aud policy; trust token
      *     iss for keys
-     * @param list<Algo|AlgoPair> $acceptedAlgos The algorithms the reader
-     *     takes a token signed with: those its issuer signs with now (one,
-     *     or two while it changes from one to another), so that a token
-     *     signed with any other key of the issuer's key set is refused,
-     *     before any key is fetched; a pair of signatures
-     *     (AlgoPair) only where the reader takes one. Empty takes none.
+     * @param list<Algo|AlgoPair> $acceptedAlgos Algorithms this verifier
+     *     accepts (typically the issuer's active algorithm, or two during
+     *     rotation). Tokens using any other algorithm are rejected before
+     *     fetching keys. Include AlgoPair only when dual signatures are
+     *     accepted; an empty list rejects all tokens.
      *
      * @throws InvalidUriException
      */
@@ -236,15 +235,15 @@ final class ZanJwt implements LocalizedStringPackage
     }
 
     /**
-     * A token checked with a public key the caller already trusts, such
-     * as one registered for a client (RFC 7523): its algorithm must be
-     * the key's, and its issuer, audience and times are checked as
-     * verifyToken() checks them (CLOCK_LEEWAY_SECONDS on `nbf` and `iat`;
-     * `exp` stays strict). It need not name a key id.
+     * Verifies a JWT against a caller-trusted public key (such as a client's
+     * registered RFC 7523 key). Requires the token algorithm to match `$algo`
+     * and validates issuer, audience, and timestamps like `verifyToken()`
+     * (`CLOCK_LEEWAY_SECONDS` on `nbf`/`iat`, strict `exp`). A `kid` header is
+     * optional.
      *
-     * @param string $publicKey Verify material: EdDSA's raw 32 bytes, an
-     *     SPKI PEM for ES256, ES384, RS256 and ML-DSA, and for a pair the raw
-     *     public keys one after the other, as its key's `pub` holds them.
+     * @param string $publicKey Verification key material: raw 32 bytes for
+     *     EdDSA, SPKI PEM for ES256/ES384/RS256/ML-DSA, or concatenated raw
+     *     public keys for an AlgoPair.
      */
     public function verifyTokenWithKey(
         ?string $token,
@@ -297,9 +296,8 @@ final class ZanJwt implements LocalizedStringPackage
     }
 
     /**
-     * The algorithm a token's header names, before anything is checked:
-     * only for choosing which key a token must then be verified with;
-     * null when it is no token or names no algorithm ZanJwt knows.
+     * Reads the unverified `alg` header, only to choose the key the token
+     * must then be verified with. Returns null if malformed or unrecognized.
      */
     public static function untrustedAlgorithm(string $token): Algo|AlgoPair|null
     {
@@ -314,9 +312,9 @@ final class ZanJwt implements LocalizedStringPackage
     }
 
     /**
-     * A token's claims as it states them, before anything is checked:
-     * only for finding the key a token must then be verified with, such
-     * as a client assertion's `iss`; null when it is no token.
+     * Reads the unverified claims, only to find the key the token must then
+     * be verified with (for example, a client assertion's `iss`). Returns null
+     * if malformed.
      *
      * @return array<string, mixed>|null
      */
@@ -327,9 +325,8 @@ final class ZanJwt implements LocalizedStringPackage
     }
 
     /**
-     * A compact token's parts, decoded but not yet trusted: the encoded
-     * header, claims and signature, then the header and claims as arrays
-     * and the raw signature; or why it is not a token.
+     * Decodes a compact JWT without verifying it, returning encoded segments,
+     * decoded header/payload arrays, and raw signature bytes (or a failure result).
      *
      * @return array{string, string, string, array<string, mixed>, array<string, mixed>, string}|ValidateTokenResult
      */

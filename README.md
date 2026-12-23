@@ -33,7 +33,7 @@ if ($result->isValid()) {
 }
 ```
 
-`verifyToken()` fetches the issuer's discovery document and signing keys from `expectedIss`. By default (`publicIssOnly: true`), it connects only to public destinations: HTTPS on port 443, resolved by DNS name rather than an IP literal, with no proxy. Redirects are never followed, regardless of this setting. This default protects your service when the issuer URL comes from untrusted or user-supplied input. **If you need to verify tokens from an internal issuer, such as your own server on a private network, pass `publicIssOnly: false` by name:**
+`verifyToken()` fetches the issuer's discovery document and signing keys from `expectedIss`. By default (`publicIssOnly: true`), it connects only to public destinations: HTTPS on port 443, resolved by DNS name rather than an IP literal, with no proxy. Redirects are never followed, regardless of this setting. This default protects your service when the issuer URL comes from untrusted or user-supplied input. **If you need to verify tokens from an internal issuer, such as your own server on a private network, explicitly pass `publicIssOnly: false`:**
 
 ```php
 $result = $jwt->verifyToken(
@@ -94,7 +94,7 @@ $token = ZanJwtMinter::mintToken(
         'aud' => 'my-client-id',
     ],
     lifetimeSeconds: 300,
-    type: 'at+jwt', // an access token's `typ` (RFC 9068); the default is 'JWT'
+    type: 'at+jwt', // RFC 9068 access token type (defaults to 'JWT')
 );
 ```
 

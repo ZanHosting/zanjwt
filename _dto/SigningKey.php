@@ -8,8 +8,8 @@ use SensitiveParameter;
 use ZanHosting\ZanCrypto\_enum\Algo;
 
 /**
- * A key a token is signed with today: its id, which the token's `kid`
- * names, its algorithm, and the opened private key.
+ * Active signing key: its key ID (emitted in the token's `kid` header),
+ * algorithm, and loaded private key material.
  */
 final readonly class SigningKey
 {
@@ -19,7 +19,7 @@ final readonly class SigningKey
         #[SensitiveParameter] public string $secret,
     ) {}
 
-    /** Never let the private key reach a log or a dump. */
+    /** Prevent the private key from leaking into logs or var_dump output. */
     public function __debugInfo(): array
     {
         return ['keyId' => $this->keyId, 'algo' => $this->algo];

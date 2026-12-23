@@ -5,11 +5,10 @@ declare(strict_types=1);
 namespace ZanHosting\ZanJwt\_enum;
 
 /**
- * The JWT claim names these packages write or read, as the IANA JSON Web Token
- * Claims registry names them: the registered claims (RFC 7519 §4.1),
- * OpenID Connect's (Core §2, §5.1, Front-Channel Logout §3), and those
- * OAuth access tokens carry (RFC 8693 §4, RFC 9068 §2.2), `amr` with its
- * values from RFC 8176.
+ * JWT claim names read or written by these packages, following the IANA JWT
+ * Claims registry: registered claims (RFC 7519 §4.1), OpenID Connect claims
+ * (Core §2, §5.1, Front-Channel Logout §3), OAuth access token claims
+ * (RFC 8693 §4, RFC 9068 §2.2), and `amr` values from RFC 8176.
  */
 enum JwtClaim: string
 {
@@ -44,8 +43,8 @@ enum JwtClaim: string
     case TID = 'tid';
     case OID = 'oid';
     case WIDS = 'wids';
-    /** Who authenticated a Microsoft Entra ID account, set when that is not the token's issuer: a guest's home. */
+    /** Microsoft Entra ID authenticating identity provider when different from the issuer (for guest accounts). */
     case IDP = 'idp';
-    /** Microsoft Entra ID's optional account status: 0 for a member of the directory, 1 for a guest. */
+    /** Microsoft Entra ID optional account status: 0 for directory member, 1 for guest. */
     case ACCT = 'acct';
 }

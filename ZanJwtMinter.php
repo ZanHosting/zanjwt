@@ -19,23 +19,19 @@ use function time;
 use const JSON_THROW_ON_ERROR;
 
 /**
- * Makes signed JWTs (RFC 7519): with a private key handed in, or through a
- * StatementSigner that holds its key elsewhere. It needs nothing set up;
- * where a key comes from and how it is kept is the caller's. Checking
- * tokens is ZanJwt's.
+ * Creates signed JWTs (RFC 7519) using either an in-memory private key or an
+ * external StatementSigner. Stateless—key loading and storage are the caller's
+ * responsibility. Use ZanJwt to verify tokens.
  */
 final class ZanJwtMinter
 {
     /**
-     * A token with these claims, signed with a key held here. Its time
-     * claims are made here: issued
-     * now, expiring `$lifetimeSeconds` later. Its ID, `jti`, is the one
-     * given, for a caller that keeps or names its tokens' IDs; otherwise a
-     * new UUIDv7 in hex.
+     * Mints a token with the given claims signed by a local key. Sets `iat`
+     * to now, `exp` to `$lifetimeSeconds` from now, and `jti` to the given
+     * value or a new hex UUIDv7.
      *
      * @param array<string, mixed> $claims
-     * @param string $type The header's `typ`: an access token's is
-     *     `at+jwt` (RFC 9068).
+     * @param string $type Header `typ` value (use `at+jwt` for RFC 9068 access tokens).
      *
      * @throws JsonException
      */
@@ -69,10 +65,9 @@ final class ZanJwtMinter
     }
 
     /**
-     * A token minted as mintToken() mints one, signed by something that
-     * holds the private key outside this worker, such as an HSM or a key
-     * file, with one signature or a pair of them (AlgoPair); null when it
-     * gives no signature.
+     * Mints a token using an external StatementSigner (such as an HSM or key
+     * file), supporting single algorithms or AlgoPair dual signatures.
+     * Returns null if the signer fails to produce a signature.
      *
      * @param array<string, mixed> $claims
      *
@@ -108,8 +103,8 @@ final class ZanJwtMinter
     }
 
     /**
-     * A token of exactly these claims, for a format someone else
-     * prescribes, such as Apple's client secret.
+     * Signs the exact provided claims without adding `iat`, `exp`, or `jti`
+     * (useful for externally prescribed formats such as Apple client secrets).
      *
      * @param array<string, mixed> $claims
      *
@@ -142,8 +137,7 @@ final class ZanJwtMinter
     }
 
     /**
-     * The claims with their time claims and ID: issued now, expiring
-     * `$lifetimeSeconds` later, under the ID given or a new UUIDv7.
+     * Adds `iat`, `exp`, and `jti` (using a new UUIDv7 if omitted) to `$claims`.
      *
      * @param array<string, mixed> $claims
      *
@@ -163,7 +157,7 @@ final class ZanJwtMinter
     }
 
     /**
-     * The header and claims as a token signs them, `<header>.<claims>`.
+     * Encodes the JWS signing input (`<base64url header>.<base64url payload>`).
      *
      * @param array<string, mixed> $claims
      *
@@ -194,9 +188,9 @@ final class ZanJwtMinter
     }
 
     /**
-     * The token: its signing input and signature. An ES256 or ES384
-     * signature comes from OpenSSL as DER, and a token holds it as R and
-     * S (JOSE); a pair's signatures come as the token holds them.
+     * Appends the signature to the signing input, converting OpenSSL DER
+     * ECDSA signatures (ES256/ES384) to JOSE `r || s` format. AlgoPair
+     * signatures are already in wire format.
      */
     private static function signedToken(
         string $signingInput,
@@ -219,7 +213,7 @@ final class ZanJwtMinter
             );
     }
 
-    /** The signature over `$data` with a private key held here. */
+    /** Signs `$data` using an in-memory private key. */
     private static function signature(
         Algo $algo,
         string $data,
