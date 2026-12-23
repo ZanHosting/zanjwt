@@ -244,6 +244,11 @@ final class ZanJwt implements LocalizedStringPackage
      * @param string $publicKey Verification key material: raw 32 bytes for
      *     EdDSA, SPKI PEM for ES256/ES384/RS256/ML-DSA, or concatenated raw
      *     public keys for an AlgoPair.
+     * @param bool $expiredAccepted Skips only the `now >= exp` check (`exp`
+     *     must still be an integer, and `nbf` and `iat` are still enforced).
+     *     Intended for an ID token sent back as a sign-out hint (OpenID
+     *     Connect RP-Initiated Logout 1.0); never use this when
+     *     authenticating a user.
      */
     public function verifyTokenWithKey(
         ?string $token,
@@ -251,6 +256,7 @@ final class ZanJwt implements LocalizedStringPackage
         string|array $expectedAud,
         Algo|AlgoPair $algo,
         string $publicKey,
+        bool $expiredAccepted = false,
     ): ValidateTokenResult {
         $parsed = self::parse(token: $token);
         if ($parsed instanceof ValidateTokenResult) {
@@ -270,6 +276,7 @@ final class ZanJwt implements LocalizedStringPackage
             expectedIss: $expectedIss,
             expectedAud: $expectedAud,
             requireKeyId: false,
+            expiredAccepted: $expiredAccepted,
         );
         if (is_string(value: $claims)) {
             return ValidateTokenResult::fail(errorMessage: $claims);
@@ -309,6 +316,19 @@ final class ZanJwt implements LocalizedStringPackage
             Algo::tryFromJoseName(name: $alg)
                 ?? AlgoPair::tryFromJoseName(name: $alg)
         );
+    }
+
+    /**
+     * Reads the unverified `kid` header, only to find the key the token must
+     * then be verified with. Returns null if malformed or missing.
+     */
+    public static function untrustedKeyId(string $token): ?string
+    {
+        $parsed = self::parse(token: $token);
+        $kid = $parsed instanceof ValidateTokenResult
+            ? null
+            : $parsed[3]['kid'] ?? null;
+        return is_string(value: $kid) && $kid !== '' ? $kid : null;
     }
 
     /**
@@ -434,6 +454,7 @@ final class ZanJwt implements LocalizedStringPackage
         bool $allowInsecureVerification = false,
         ?int $now = null,
         bool $requireKeyId = true,
+        bool $expiredAccepted = false,
     ): array|string {
         $now ??= time();
 
@@ -505,7 +526,7 @@ final class ZanJwt implements LocalizedStringPackage
         }
 
         // exp — reject if now >= exp (token dies at the exp second). No leeway.
-        if ($now >= $exp) {
+        if (!$expiredAccepted && $now >= $exp) {
             return 'Token has expired';
         }
 

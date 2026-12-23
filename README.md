@@ -102,7 +102,7 @@ The `keyId` on `SigningKey` is written to the token's `kid` header so verifiers 
 
 ## Main components
 
-- `ZanJwt`: Verifies compact JWTs against an OpenID Connect issuer's JWKS (`verifyToken()`) or a caller-supplied public key (`verifyTokenWithKey()`), fetches and caches discovery documents (`getOpenIdConfigDoc()`), and provides unverified inspection helpers (`untrustedAlgorithm()` and `untrustedClaims()`).
+- `ZanJwt`: Verifies compact JWTs against an OpenID Connect issuer's JWKS (`verifyToken()`) or a caller-supplied public key (`verifyTokenWithKey()`), fetches and caches discovery documents (`getOpenIdConfigDoc()`), and provides unverified inspection helpers (`untrustedAlgorithm()`, `untrustedClaims()`, and `untrustedKeyId()`). Pass `expiredAccepted: true` to `verifyTokenWithKey()` to skip only the `exp` check, for verifying an ID token sent back as a sign-out hint (OpenID Connect RP-Initiated Logout 1.0). Never use it when authenticating a user.
 - `ZanJwtMinter`: Mints and signs compact JWTs using either a local `SigningKey` (`mintToken()`) or an external `StatementSigner` or `FallbackStatementSigner` (`mintTokenWith()` and `signToken()`).
 - `JwtCrypto`: Converts JWK entries and raw public keys into verification keys and formats public keys for JWK publication.
 - `_dto\JwksKey`, `_dto\OpenIdConfigDoc`, `_dto\RegisteredClaims`, `_dto\SigningKey`, and `_dto\ValidateTokenResult`: Value objects representing JWKS keys, discovery metadata, standard claims, signing keys, and verification results.
