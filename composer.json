@@ -15,22 +15,19 @@
     "ext-hash": "*",
     "ext-json": "*",
     "ext-openssl": "*",
-    "zanhosting/zancache": "^0.1",
-    "zanhosting/zancrypto": "^0.1",
-    "zanhosting/zancurl": "^0.1",
-    "zanhosting/zanlingo": "^0.1",
-    "zanhosting/zanutils": "^0.1"
+    "zanhosting/zancache": "self.version",
+    "zanhosting/zancrypto": "self.version",
+    "zanhosting/zancurl": "self.version",
+    "zanhosting/zanlingo": "self.version",
+    "zanhosting/zanutils": "self.version"
   },
   "autoload": {
     "psr-4": {
       "ZanHosting\\ZanJwt\\": ""
     }
   },
-  "extra": {
-    "branch-alias": {
-      "dev-main": "0.1.x-dev"
-    }
-  },
+  "minimum-stability": "dev",
+  "prefer-stable": true,
   "config": {
     "sort-packages": true
   }

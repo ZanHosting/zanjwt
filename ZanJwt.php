@@ -14,12 +14,12 @@ use ZanHosting\ZanCrypto\OpenSslUtils;
 use ZanHosting\ZanCrypto\SodiumUtils;
 use ZanHosting\ZanCurl\ZanCurl;
 use ZanHosting\ZanJwt\_dto\JwksKey;
-use ZanHosting\ZanJwt\_dto\OpenIdConfigDoc;
+use ZanHosting\ZanJwt\_dto\OpenIdConfiguration;
 use ZanHosting\ZanJwt\_dto\ValidateTokenResult;
 use ZanHosting\ZanJwt\_enum\JwtClaim;
 use ZanHosting\ZanLingo\_dto\LocalizedStringFolder;
 use ZanHosting\ZanLingo\_interface\LocalizedStringPackage;
-use ZanHosting\ZanLingo\definition\LocalizedStringMap;
+use ZanHosting\ZanLingo\definition\LocalizedStringEnumDefinition;
 use ZanHosting\ZanUtils\ZanUtils;
 use function array_map;
 use function array_values;
@@ -57,11 +57,11 @@ final class ZanJwt implements LocalizedStringPackage
      */
     private const int LONGEST_WELL_KNOWN_BYTES = 256 * 1024;
 
-    /** Error message returned when `publicIssOnly` rejects an issuer URL. */
-    public const string ADDRESS_NOT_PUBLIC = 'The issuer\'s address isn\'t public. If it\'s meant to be internal, pass `publicIssOnly: false` to `ZanJwt`, or `publicAddressesOnly: false` to the client that uses it.';
+    /** Error message returned when `publicAddressesOnly` rejects an issuer URL. */
+    private const string ADDRESS_NOT_PUBLIC = 'The issuer\'s address isn\'t public. If it\'s meant to be internal, pass `publicAddressesOnly: false` to `ZanJwt` or to the client that uses it.';
 
     /** Well-known path where OpenID Connect issuers publish metadata (Discovery §4). */
-    public const string DISCOVERY_PATH = '/.well-known/openid-configuration';
+    private const string DISCOVERY_PATH = '/.well-known/openid-configuration';
 
     /** Clock leeway in seconds allowed on `iat` and `nbf`; `exp` stays strict. */
     public const int CLOCK_LEEWAY_SECONDS = 30;
@@ -74,9 +74,9 @@ final class ZanJwt implements LocalizedStringPackage
     /**
      * Request-local OpenID config docs keyed by trust mode and issuer.
      *
-     * @var array<string, OpenIdConfigDoc>
+     * @var array<string, OpenIdConfiguration>
      */
-    private array $openIdConfigDocs = [];
+    private array $openIdConfigurations = [];
 
     /**
      * Request-local JWKS maps: issuer cache identity (trust mode and
@@ -87,40 +87,43 @@ final class ZanJwt implements LocalizedStringPackage
     private array $pubJwksByIss = [];
 
     /**
-     * Request-local prepared verify material: "{$iss}\0{$kid}\0{$algoName}" →
+     * Request-local prepared verify material: "{$issuer}\0{$kid}\0{$algoName}" →
      * material.
      *
      * @var array<string, string>
      */
     private array $materialCache = [];
 
-    /** Owner identifier for zanjwt's localized field descriptions (LocalizedStringMap::packageOwner()). */
-    public static function owner(): string
+    /** Package name for zanjwt's localized field descriptions (LocalizedStringEnumDefinition::packageName()). */
+    public static function siteOrPackageName(): string
     {
-        return LocalizedStringMap::packageOwner(
+        return LocalizedStringEnumDefinition::packageName(
             vendor: 'zanhosting',
             package: 'zanjwt',
         );
     }
 
     /** Returns zanjwt's text enums and words folder for a ZanLingo catalog and file store. */
-    public static function mapFolder(): LocalizedStringFolder
+    public static function textsFolder(): LocalizedStringFolder
     {
         return new LocalizedStringFolder(
             folder: __DIR__,
             namespace: __NAMESPACE__,
-            words: __DIR__
+            wordsFolder: __DIR__
                 . '/words',
         );
     }
 
     /**
      * True when the most recent metadata or JWKS fetch was rejected because
-     * the issuer URL is not public (`publicIssOnly`). Check this after
-     * `getOpenIdConfigDoc()` or `verifyToken()` fails to distinguish a blocked
+     * the issuer URL is not public (`publicAddressesOnly`). Check this after
+     * `getOpenIdConfiguration()` or `verifyToken()` fails to distinguish a blocked
      * address from an unreachable issuer.
      */
-    public bool $issuerAddressRefused = false;
+    public private(set) bool $issuerAddressRefused = false;
+
+    /** True when the last verification found no key set to look in. */
+    private bool $keySetNotLoaded = false;
 
     /** Uses the provided cache, or falls back to ZanCacheDetector::detect(). */
     public function __construct(?ZanCache $cache = null)
@@ -132,20 +135,12 @@ final class ZanJwt implements LocalizedStringPackage
      * Verify a JWT: structure → claims (iss/aud/exp/nbf/iat) → signature.
      * `nbf` and `iat` allow CLOCK_LEEWAY_SECONDS of clock leeway; `exp`
      * stays strict.
-     * Secure mode (default): expectedIss and expectedAud are required and
-     * must match the token. JWKS is loaded for the token iss after match.
-     * Insecure mode ($allowInsecureVerification = true): skips iss/aud
-     * matching (pass empty expected values). Still requires claim iss to
-     * fetch JWKS and verify the signature. For admin JWT dump tools and
-     * temporary break-glass only — never for production auth.
+     * expectedIssuer and expectedAudience are required and must match the token.
+     * JWKS is loaded for the token iss after they match.
      *
      * @param string|null $token Compact JWT
-     * @param string $expectedIss Required issuer unless insecure (trailing
-     *     slash normalized)
-     * @param string|array $expectedAud Required audience unless insecure
-     *     (string or list)
-     * @param bool $allowInsecureVerification Skip iss/aud policy; trust token
-     *     iss for keys
+     * @param string $expectedIssuer Required issuer
+     * @param string|array $expectedAudience Required audience (string or list)
      * @param list<Algo|AlgoPair> $acceptedAlgos Algorithms this verifier
      *     accepts (typically the issuer's active algorithm, or two during
      *     rotation). Tokens using any other algorithm are rejected before
@@ -156,11 +151,10 @@ final class ZanJwt implements LocalizedStringPackage
      */
     public function verifyToken(
         ?string $token,
-        string $expectedIss,
-        string|array $expectedAud,
+        string $expectedIssuer,
+        string|array $expectedAudience,
         array $acceptedAlgos,
-        bool $publicIssOnly = true,
-        bool $allowInsecureVerification = false,
+        bool $publicAddressesOnly = true,
     ): ValidateTokenResult {
         $this->issuerAddressRefused = false;
         $parsed = self::parse(token: $token);
@@ -180,9 +174,8 @@ final class ZanJwt implements LocalizedStringPackage
         $claims = $this->checkClaims(
             header: $header,
             payload: $payload,
-            expectedIss: $expectedIss,
-            expectedAud: $expectedAud,
-            allowInsecureVerification: $allowInsecureVerification,
+            expectedIssuer: $expectedIssuer,
+            expectedAudience: $expectedAudience,
         );
         if (is_string(
             value: $claims,
@@ -201,17 +194,19 @@ final class ZanJwt implements LocalizedStringPackage
             );
         }
 
+        $this->keySetNotLoaded = false;
         $pubKey = $this->getPublicKeyMaterial(
             algo: $claims['algo'],
-            iss: $claims['iss'],
+            issuer: $claims['iss'],
             kid: $claims['kid'],
-            publicIssOnly: $publicIssOnly,
+            publicAddressesOnly: $publicAddressesOnly,
         );
         if (!$pubKey) {
             return ValidateTokenResult::fail(
                 errorMessage: $this->issuerAddressRefused
                     ? self::ADDRESS_NOT_PUBLIC
                     : 'Failed to get public key',
+                keysNotLoaded: $this->keySetNotLoaded,
             );
         }
 
@@ -252,8 +247,8 @@ final class ZanJwt implements LocalizedStringPackage
      */
     public function verifyTokenWithKey(
         ?string $token,
-        string $expectedIss,
-        string|array $expectedAud,
+        string $expectedIssuer,
+        string|array $expectedAudience,
         Algo|AlgoPair $algo,
         string $publicKey,
         bool $expiredAccepted = false,
@@ -273,8 +268,8 @@ final class ZanJwt implements LocalizedStringPackage
         $claims = $this->checkClaims(
             header: $header,
             payload: $payload,
-            expectedIss: $expectedIss,
-            expectedAud: $expectedAud,
+            expectedIssuer: $expectedIssuer,
+            expectedAudience: $expectedAudience,
             requireKeyId: false,
             expiredAccepted: $expiredAccepted,
         );
@@ -424,7 +419,8 @@ final class ZanJwt implements LocalizedStringPackage
             ZanUtils::base64UrlDecode(
                 data: $signatureEncoded,
             );
-        if ($sig === null) {
+        // The signature's own text isn't signed, so only its one spelling counts (RFC 7515 §2): no padding, spaces or leftover bits.
+        if ($sig === null || ZanUtils::base64UrlEncode(data: $sig) !== $signatureEncoded) {
             return ValidateTokenResult::fail(
                 errorMessage: 'Failed to b64 decode signature',
             );
@@ -449,9 +445,8 @@ final class ZanJwt implements LocalizedStringPackage
     private function checkClaims(
         array $header,
         array $payload,
-        string $expectedIss,
-        string|array $expectedAud,
-        bool $allowInsecureVerification = false,
+        string $expectedIssuer,
+        string|array $expectedAudience,
         ?int $now = null,
         bool $requireKeyId = true,
         bool $expiredAccepted = false,
@@ -474,12 +469,11 @@ final class ZanJwt implements LocalizedStringPackage
         }
         $kid = is_string(value: $kid) ? $kid : '';
 
-        $iss = $payload[$issKey] ?? null;
-        if (!is_string(value: $iss)) {
+        $issuer = $payload[$issKey] ?? null;
+        if (!is_string(value: $issuer)) {
             return 'Payload: iss must be a string';
         }
-        // aud required only when enforcing audience policy
-        if (!$allowInsecureVerification && !isset($payload[$audKey])) {
+        if (!isset($payload[$audKey])) {
             return 'Payload: aud is required';
         }
         $exp = $payload[$expKey] ?? null;
@@ -493,36 +487,34 @@ final class ZanJwt implements LocalizedStringPackage
             return 'Unsupported JWT algorithm';
         }
 
-        if (!$allowInsecureVerification) {
-            if (!hash_equals(
-                known_string: $iss,
-                user_string: $expectedIss,
-            )) {
-                return 'Issuer mismatch';
-            }
+        if (!hash_equals(
+            known_string: $issuer,
+            user_string: $expectedIssuer,
+        )) {
+            return 'Issuer mismatch';
+        }
 
-            // aud — success if any expected audience is present in the claim list
-            $audClaim = $payload[$audKey];
-            $claimAuds =
-                self::normalizeAudienceList(
-                    aud: $audClaim,
-                );
-            if ($claimAuds === null) {
-                return 'Invalid audience claim';
-            }
-            $expectedAuds =
-                self::normalizeAudienceList(
-                    aud: $expectedAud,
-                );
-            if ($expectedAuds === null || $expectedAuds === []) {
-                return 'Invalid expected audience';
-            }
-            if (!self::audienceMatches(
-                claimAuds: $claimAuds,
-                expectedAuds: $expectedAuds,
-            )) {
-                return 'Audience mismatch';
-            }
+        // aud — success if any expected audience is present in the claim list
+        $audClaim = $payload[$audKey];
+        $claimAuds =
+            self::normalizeAudienceList(
+                aud: $audClaim,
+            );
+        if ($claimAuds === null) {
+            return 'Invalid audience claim';
+        }
+        $expectedAuds =
+            self::normalizeAudienceList(
+                aud: $expectedAudience,
+            );
+        if ($expectedAuds === null || $expectedAuds === []) {
+            return 'Invalid expected audience';
+        }
+        if (!self::audienceMatches(
+            claimAuds: $claimAuds,
+            expectedAuds: $expectedAuds,
+        )) {
+            return 'Audience mismatch';
         }
 
         // exp — reject if now >= exp (token dies at the exp second). No leeway.
@@ -559,7 +551,7 @@ final class ZanJwt implements LocalizedStringPackage
         return [
             'algo' => $algo,
             'kid' => $kid,
-            'iss' => $iss,
+            'iss' => $issuer,
         ];
     }
 
@@ -623,13 +615,13 @@ final class ZanJwt implements LocalizedStringPackage
      */
     private function getPublicKeyMaterial(
         Algo|AlgoPair $algo,
-        string $iss,
+        string $issuer,
         string $kid,
-        bool $publicIssOnly,
+        bool $publicAddressesOnly,
     ): ?string {
         $issuerCacheIdentity = self::issuerCacheIdentity(
-            iss: $iss,
-            publicIssOnly: $publicIssOnly,
+            issuer: $issuer,
+            publicAddressesOnly: $publicAddressesOnly,
         );
         $cacheKey = "{$issuerCacheIdentity}\0{$kid}\0{$algo->name}";
         if (isset($this->materialCache[$cacheKey])) {
@@ -637,10 +629,11 @@ final class ZanJwt implements LocalizedStringPackage
         }
 
         $jwks = $this->getPubJwks(
-            iss: $iss,
-            publicIssOnly: $publicIssOnly,
+            issuer: $issuer,
+            publicAddressesOnly: $publicAddressesOnly,
         );
         if (!$jwks) {
+            $this->keySetNotLoaded = true;
             return null;
         }
 
@@ -648,11 +641,12 @@ final class ZanJwt implements LocalizedStringPackage
         if (!$key) {
             // Non-cached pull after key miss (rotation window)
             $jwks = $this->getPubJwks(
-                iss: $iss,
-                publicIssOnly: $publicIssOnly,
+                issuer: $issuer,
+                publicAddressesOnly: $publicAddressesOnly,
                 checkCache: false,
             );
             if (!$jwks) {
+                $this->keySetNotLoaded = true;
                 return null;
             }
             $key = $jwks[$kid] ?? null;
@@ -682,13 +676,13 @@ final class ZanJwt implements LocalizedStringPackage
      * @throws InvalidUriException
      */
     private function getPubJwks(
-        string $iss,
-        bool $publicIssOnly,
+        string $issuer,
+        bool $publicAddressesOnly,
         bool $checkCache = true,
     ): ?array {
         $issuerCacheIdentity = self::issuerCacheIdentity(
-            iss: $iss,
-            publicIssOnly: $publicIssOnly,
+            issuer: $issuer,
+            publicAddressesOnly: $publicAddressesOnly,
         );
         // v4: the cache keeps each key as a plain array (JwksKey::toArray()), which every cache can hold; a v3 entry holds objects.
         $cacheKey = "ZanJwt:v4:Jwks:$issuerCacheIdentity";
@@ -705,10 +699,10 @@ final class ZanJwt implements LocalizedStringPackage
             }
         }
 
-        $oidDoc = $this->getOpenIdConfigDoc(
-            iss: $iss,
+        $oidDoc = $this->getOpenIdConfiguration(
+            issuer: $issuer,
             checkCache: $checkCache,
-            publicIssOnly: $publicIssOnly,
+            publicAddressesOnly: $publicAddressesOnly,
         );
         if (!isset($oidDoc->jwks_uri)) {
             return null;
@@ -716,7 +710,7 @@ final class ZanJwt implements LocalizedStringPackage
 
         $response = $this->fetchWellKnown(
             url: $oidDoc->jwks_uri,
-            publicIssOnly: $publicIssOnly,
+            publicAddressesOnly: $publicAddressesOnly,
         );
         if ($response === null) {
             return null;
@@ -788,38 +782,38 @@ final class ZanJwt implements LocalizedStringPackage
         return true;
     }
 
-    public function getOpenIdConfigDoc(
-        string $iss,
+    public function getOpenIdConfiguration(
+        string $issuer,
         bool $checkCache = true,
-        bool $publicIssOnly = true,
-    ): ?OpenIdConfigDoc {
+        bool $publicAddressesOnly = true,
+    ): ?OpenIdConfiguration {
         $issuerCacheIdentity = self::issuerCacheIdentity(
-            iss: $iss,
-            publicIssOnly: $publicIssOnly,
+            issuer: $issuer,
+            publicAddressesOnly: $publicAddressesOnly,
         );
         // v4: the document gained ui_locales_supported, which a v3 entry lacks. v5: the cache keeps the document as a plain array (toArray()), which every cache can hold; a v4 entry holds an object.
-        $cacheKey = "ZanJwt:v5:OpenIdConfigDoc:$issuerCacheIdentity";
+        $cacheKey = "ZanJwt:v5:OpenIdConfiguration:$issuerCacheIdentity";
 
         if ($checkCache) {
-            if (isset($this->openIdConfigDocs[$issuerCacheIdentity])) {
-                return $this->openIdConfigDocs[$issuerCacheIdentity];
+            if (isset($this->openIdConfigurations[$issuerCacheIdentity])) {
+                return $this->openIdConfigurations[$issuerCacheIdentity];
             }
             if ($this->checkOpenIdCache(
                 issuerCacheIdentity: $issuerCacheIdentity,
                 cacheKey: $cacheKey,
             )) {
-                return $this->openIdConfigDocs[$issuerCacheIdentity];
+                return $this->openIdConfigurations[$issuerCacheIdentity];
             }
         }
 
         $configUrl = ZanUtils::buildUri(
-            baseUri: $iss,
+            baseUri: $issuer,
             extraPath: self::DISCOVERY_PATH,
         );
 
         $response = $this->fetchWellKnown(
             url: $configUrl,
-            publicIssOnly: $publicIssOnly,
+            publicAddressesOnly: $publicAddressesOnly,
         );
         if ($response === null) {
             return null;
@@ -827,14 +821,14 @@ final class ZanJwt implements LocalizedStringPackage
 
         [$expSeconds, $doc] = $response;
 
-        $dto = OpenIdConfigDoc::fromJson(document: $doc);
+        $dto = OpenIdConfiguration::fromJson(document: $doc);
         $this->cache->set(
             key: $cacheKey,
             value: $dto->toArray(),
             ttl: $expSeconds,
         );
-        $this->openIdConfigDocs[$issuerCacheIdentity] = $dto;
-        return $this->openIdConfigDocs[$issuerCacheIdentity];
+        $this->openIdConfigurations[$issuerCacheIdentity] = $dto;
+        return $this->openIdConfigurations[$issuerCacheIdentity];
     }
 
     private function checkOpenIdCache(
@@ -845,8 +839,8 @@ final class ZanJwt implements LocalizedStringPackage
         if (!is_array(value: $kept)) {
             return false;
         }
-        $this->openIdConfigDocs[$issuerCacheIdentity] =
-            OpenIdConfigDoc::fromJson(
+        $this->openIdConfigurations[$issuerCacheIdentity] =
+            OpenIdConfiguration::fromJson(
                 document: $kept,
             );
         return true;
@@ -857,7 +851,7 @@ final class ZanJwt implements LocalizedStringPackage
      */
     private function fetchWellKnown(
         string $url,
-        bool $publicIssOnly,
+        bool $publicAddressesOnly,
     ): ?array {
         $curl = new ZanCurl(cache: $this->cache);
         $this->issuerAddressRefused = false;
@@ -866,7 +860,7 @@ final class ZanJwt implements LocalizedStringPackage
             $response = $curl->sendRequest(
                 url: $url,
                 maxReturnBytes: self::LONGEST_WELL_KNOWN_BYTES,
-                publicDestinationOnly: $publicIssOnly,
+                publicAddressesOnly: $publicAddressesOnly,
             );
             if ($response->destinationRefused) {
                 // Not a network fault: no retry, and the caller can say why.
@@ -888,7 +882,7 @@ final class ZanJwt implements LocalizedStringPackage
                 return null;
             }
 
-            $seconds = $curl->getCacheExpirationSec();
+            $seconds = $response->maxAgeSeconds();
             return [
                 $seconds === 0 ? self::DEFAULT_CACHE_SECONDS : $seconds,
                 $doc,
@@ -899,10 +893,10 @@ final class ZanJwt implements LocalizedStringPackage
     }
 
     private static function issuerCacheIdentity(
-        string $iss,
-        bool $publicIssOnly,
+        string $issuer,
+        bool $publicAddressesOnly,
     ): string {
-        return ($publicIssOnly ? 'public:' : 'standard:') . $iss;
+        return ($publicAddressesOnly ? 'public:' : 'standard:') . $issuer;
     }
 
     private function clearMaterialForIssuer(

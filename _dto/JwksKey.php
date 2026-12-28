@@ -94,23 +94,23 @@ final readonly class JwksKey
         if ($algo instanceof AlgoPair) {
             return (
                 $this->alg === $algo->joseName()
-                    && $this->kty === $algo->jwtKeyType()
+                    && $this->kty === $algo->jwkKeyType()
             );
         }
         if ($this->alg !== null) {
             return (
                 $this->alg === $algo->joseName()
-                    && $this->kty === $algo->jwtKeyType()
+                    && $this->kty === $algo->jwkKeyType()
             );
         }
         if ($algo->isMlDsa()) {
             return false;
         }
-        $sameType = $this->kty === $algo->jwtKeyType();
+        $sameType = $this->kty === $algo->jwkKeyType();
         return $algo === Algo::RS256
             ? $sameType
             : $sameType
-            && $this->crv === $algo->jwtCurve();
+            && $this->crv === $algo->jwkCurve();
     }
 
     private static function text(array $key, JwksKeyField $field): ?string

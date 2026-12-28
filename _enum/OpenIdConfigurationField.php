@@ -11,7 +11,7 @@ use ZanHosting\ZanUtils\_interface\Field;
 
 /**
  * OpenID Connect Discovery document fields (Discovery §3), both as published
- * by an issuer and as parsed into `OpenIdConfigDoc`.
+ * by an issuer and as parsed into `OpenIdConfiguration`.
  */
 #[PackageTexts(ZanJwt::class)]
 enum OpenIdConfigurationField: string implements Field, LocalizedString

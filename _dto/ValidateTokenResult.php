@@ -6,54 +6,54 @@ namespace ZanHosting\ZanJwt\_dto;
 
 /**
  * Outcome of JWT verification.
- * On failure, only `$errorMessage` is set while `$header`, `$payload`,
- * `$signature`, and `$data` remain null so callers cannot accidentally treat
+ * On failure, only `$errorMessage` is set while `$header`, `$payload`
+ * and `$signature` remain null so callers cannot accidentally treat
  * untrusted parse output as verified claims. On success, `$errorMessage` is
  * null and all token fields are populated.
  */
 final class ValidateTokenResult
 {
     /**
-     * Verified JWT claims (same as payload on success). Null unless isValid().
-     *
-     * @var null|array<string, mixed>
-     */
-    public ?array $data = null;
-
-    /**
      * Decoded JWT header. Null unless isValid().
      *
      * @var null|array<string, mixed>
      */
-    public ?array $header = null;
+    public private(set) ?array $header = null;
 
     /**
      * Decoded JWT payload. Null unless isValid().
      *
      * @var null|array<string, mixed>
      */
-    public ?array $payload = null;
+    public private(set) ?array $payload = null;
 
     /**
      * Compact JWT signature segment (base64url). Null unless isValid().
      */
-    public ?string $signature = null;
+    public private(set) ?string $signature = null;
 
     /**
      * Error message if validation failed; null on success.
      */
-    public ?string $errorMessage = null;
+    public private(set) ?string $errorMessage = null;
 
-    public static function fail(string $errorMessage): self
+    /** True when it failed because the issuer's key set could not be loaded, so nothing was checked. */
+    public private(set) bool $keysNotLoaded = false;
+
+    /** @internal */
+    public static function fail(string $errorMessage, bool $keysNotLoaded = false): self
     {
         $result = new self();
         $result->errorMessage = $errorMessage;
+        $result->keysNotLoaded = $keysNotLoaded;
         return $result;
     }
 
     /**
      * @param array<string, mixed> $header
      * @param array<string, mixed> $payload
+     *
+     * @internal
      */
     public static function success(
         array $header,
@@ -64,7 +64,6 @@ final class ValidateTokenResult
         $result->header = $header;
         $result->payload = $payload;
         $result->signature = $signature;
-        $result->data = $payload;
         return $result;
     }
 
@@ -73,7 +72,7 @@ final class ValidateTokenResult
      */
     public function isValid(): bool
     {
-        return $this->errorMessage === null && $this->data !== null;
+        return $this->errorMessage === null && $this->payload !== null;
     }
 
     public function isFailed(): bool

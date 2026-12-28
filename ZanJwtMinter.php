@@ -58,7 +58,7 @@ final class ZanJwtMinter
             signature: self::signature(
                 algo: $signingKey->algo,
                 data: $signingInput,
-                secretBytes: $signingKey->secret,
+                secret: $signingKey->secret,
                 secretIsDerBytes: true,
             ),
         );
@@ -113,7 +113,7 @@ final class ZanJwtMinter
     public static function signToken(
         array $claims,
         Algo $algo,
-        string $secretBytes,
+        string $secret,
         int|string|null $keyId = null,
         bool $secretIsDerBytes = true,
         string $type = 'JWT',
@@ -130,7 +130,7 @@ final class ZanJwtMinter
             signature: self::signature(
                 algo: $algo,
                 data: $signingInput,
-                secretBytes: $secretBytes,
+                secret: $secret,
                 secretIsDerBytes: $secretIsDerBytes,
             ),
         );
@@ -217,14 +217,14 @@ final class ZanJwtMinter
     private static function signature(
         Algo $algo,
         string $data,
-        string $secretBytes,
+        string $secret,
         bool $secretIsDerBytes,
     ): string {
         return match ($algo) {
             // The fastest and best, but not adopted by everyone yet.
             Algo::EdDSA => SodiumUtils::signDetached(
                 message: $data,
-                secretKey: $secretBytes,
+                secretKey: $secret,
             ),
             // ES256 and ES384 perform decently; RSA is old and slow;
             // ML-DSA signs pure, its PKCS #8 seed key opened by OpenSSL.
@@ -236,9 +236,9 @@ final class ZanJwtMinter
             Algo::ML_DSA_87,
                 => OpenSslUtils::signData(
                 data: $data,
-                secret: $secretBytes,
+                privateKey: $secret,
                 algo: $algo,
-                secretIsDerBytes: $secretIsDerBytes,
+                privateKeyIsDer: $secretIsDerBytes,
             ),
         };
     }

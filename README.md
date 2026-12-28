@@ -8,6 +8,14 @@
 composer require zanhosting/zanjwt
 ```
 
+ZanHosting's PHP libraries are released together under one version number, and libraries that use each other must have the same version. Update them all at once, because Composer can leave a library unchanged when you name only that one:
+
+```sh
+composer update "zanhosting/*"
+```
+
+Versions follow [Calendar Versioning](https://calver.org) as year, month, and count: `2026.12.0` is the first version of December 2026. Code that works with one version keeps working with every later version of the same year, unless a security fix makes a change unavoidable. Anything marked `@internal` can change in any version.
+
 Requires PHP 8.5 or newer with the extensions `ctype`, `curl`, `filter`, `hash`, `json`, `mbstring`, `openssl`, and `sodium`.
 
 ## Usage
@@ -21,31 +29,31 @@ use ZanHosting\ZanJwt\ZanJwt;
 $jwt = new ZanJwt();
 $result = $jwt->verifyToken(
     token: $compactToken,
-    expectedIss: 'https://issuer.example',
-    expectedAud: 'my-client-id',
+    expectedIssuer: 'https://issuer.example',
+    expectedAudience: 'my-client-id',
     acceptedAlgos: [Algo::EdDSA, Algo::ES256],
 );
 
 if ($result->isValid()) {
-    $claims = $result->data;
+    $claims = $result->payload;
 } else {
     $reason = $result->errorMessage;
 }
 ```
 
-`verifyToken()` fetches the issuer's discovery document and signing keys from `expectedIss`. By default (`publicIssOnly: true`), it connects only to public destinations: HTTPS on port 443, resolved by DNS name rather than an IP literal, with no proxy. Redirects are never followed, regardless of this setting. This default protects your service when the issuer URL comes from untrusted or user-supplied input. **If you need to verify tokens from an internal issuer, such as your own server on a private network, explicitly pass `publicIssOnly: false`:**
+`verifyToken()` fetches the issuer's discovery document and signing keys from `expectedIssuer`. By default (`publicAddressesOnly: true`), it connects only to public destinations: HTTPS on port 443, resolved by DNS name rather than an IP literal, with no proxy. Redirects are never followed, regardless of this setting. This default protects your service when the issuer URL comes from untrusted or user-supplied input. **If you need to verify tokens from an internal issuer, such as your own server on a private network, explicitly pass `publicAddressesOnly: false`:**
 
 ```php
 $result = $jwt->verifyToken(
     token: $compactToken,
-    expectedIss: 'https://sso.internal.example',
-    expectedAud: 'my-client-id',
+    expectedIssuer: 'https://sso.internal.example',
+    expectedAudience: 'my-client-id',
     acceptedAlgos: [Algo::EdDSA, Algo::ES256],
-    publicIssOnly: false,
+    publicAddressesOnly: false,
 );
 ```
 
-If the issuer's address isn't public, `verifyToken()` stops immediately without retrying and returns the error message: "The issuer's address isn't public. If it's meant to be internal, pass `publicIssOnly: false` to `ZanJwt`, or `publicAddressesOnly: false` to the client that uses it."
+If the issuer's address isn't public, `verifyToken()` stops immediately without retrying and returns the error message: "The issuer's address isn't public. If it's meant to be internal, pass `publicAddressesOnly: false` to `ZanJwt` or to the client that uses it."
 
 ### Verifying a JWT with a known public key
 
@@ -56,8 +64,8 @@ use ZanHosting\ZanJwt\ZanJwt;
 $jwt = new ZanJwt();
 $result = $jwt->verifyTokenWithKey(
     token: $compactToken,
-    expectedIss: 'https://issuer.example',
-    expectedAud: 'my-client-id',
+    expectedIssuer: 'https://issuer.example',
+    expectedAudience: 'my-client-id',
     algo: Algo::EdDSA,
     publicKey: $rawEd25519PublicKey,
 );
@@ -102,11 +110,11 @@ The `keyId` on `SigningKey` is written to the token's `kid` header so verifiers 
 
 ## Main components
 
-- `ZanJwt`: Verifies compact JWTs against an OpenID Connect issuer's JWKS (`verifyToken()`) or a caller-supplied public key (`verifyTokenWithKey()`), fetches and caches discovery documents (`getOpenIdConfigDoc()`), and provides unverified inspection helpers (`untrustedAlgorithm()`, `untrustedClaims()`, and `untrustedKeyId()`). Pass `expiredAccepted: true` to `verifyTokenWithKey()` to skip only the `exp` check, for verifying an ID token sent back as a sign-out hint (OpenID Connect RP-Initiated Logout 1.0). Never use it when authenticating a user.
+- `ZanJwt`: Verifies compact JWTs against an OpenID Connect issuer's JWKS (`verifyToken()`) or a caller-supplied public key (`verifyTokenWithKey()`), fetches and caches discovery documents (`getOpenIdConfiguration()`), and provides unverified inspection helpers (`untrustedAlgorithm()`, `untrustedClaims()`, and `untrustedKeyId()`). Pass `expiredAccepted: true` to `verifyTokenWithKey()` to skip only the `exp` check, for verifying an ID token sent back as a sign-out hint (OpenID Connect RP-Initiated Logout 1.0). Never use it when authenticating a user.
 - `ZanJwtMinter`: Mints and signs compact JWTs using either a local `SigningKey` (`mintToken()`) or an external `StatementSigner` or `FallbackStatementSigner` (`mintTokenWith()` and `signToken()`).
 - `JwtCrypto`: Converts JWK entries and raw public keys into verification keys and formats public keys for JWK publication.
-- `_dto\JwksKey`, `_dto\OpenIdConfigDoc`, `_dto\RegisteredClaims`, `_dto\SigningKey`, and `_dto\ValidateTokenResult`: Value objects representing JWKS keys, discovery metadata, standard claims, signing keys, and verification results.
-- `_enum\JwksKeyField`, `_enum\JwtClaim`, and `_enum\OpenIdConfigurationField`: Enums for JWK fields, JWT claims, and OpenID Connect configuration fields.
+- `_dto\JwksKey`, `_dto\OpenIdConfiguration`, `_dto\SigningKey`, and `_dto\ValidateTokenResult`: Value objects representing JWKS keys, discovery metadata, signing keys, and verification results.
+- `_enum\JwtClaim` and `_enum\OpenIdConfigurationField`: Enums for JWT claims and OpenID Connect configuration fields.
 - `_interface\StatementSigner` and `_interface\FallbackStatementSigner`: Interfaces for delegating signing to an external signer.
 
 ## Security, contributing, and license

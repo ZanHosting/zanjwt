@@ -9,7 +9,11 @@ use ZanHosting\ZanLingo\_attribute\PackageTexts;
 use ZanHosting\ZanLingo\_interface\LocalizedString;
 use ZanHosting\ZanUtils\_interface\Field;
 
-/** Field names of `JwksKey`. */
+/**
+ * Field names of `JwksKey`.
+ *
+ * @internal
+ */
 #[PackageTexts(ZanJwt::class)]
 enum JwksKeyField: string implements Field, LocalizedString
 {

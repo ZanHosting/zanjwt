@@ -40,7 +40,7 @@ final class JwtCrypto
             // Encode as an AKP key matching the IETF composite key layout.
             return new JwksKey(
                 kid: $keyId,
-                kty: $algo->jwtKeyType(),
+                kty: $algo->jwkKeyType(),
                 alg: $algo->joseName(),
                 pub: ZanUtils::base64UrlEncode(data: $publicKey),
             );
@@ -48,9 +48,9 @@ final class JwtCrypto
         if ($algo === Algo::EdDSA) {
             return new JwksKey(
                 kid: $keyId,
-                kty: $algo->jwtKeyType(),
+                kty: $algo->jwkKeyType(),
                 alg: $algo->joseName(),
-                crv: $algo->jwtCurve(),
+                crv: $algo->jwkCurve(),
                 x: ZanUtils::base64UrlEncode(data: $publicKey),
             );
         }
@@ -58,13 +58,13 @@ final class JwtCrypto
             // RFC 9964 §2: key type AKP with explicit `alg` and raw key in `pub`.
             return new JwksKey(
                 kid: $keyId,
-                kty: $algo->jwtKeyType(),
+                kty: $algo->jwkKeyType(),
                 alg: $algo->joseName(),
                 pub: ZanUtils::base64UrlEncode(data: $publicKey),
             );
         }
         $resource = openssl_pkey_get_public(
-            OpenSslUtils::der2PemPub($publicKey),
+            OpenSslUtils::derToPemPublicKey($publicKey),
         );
         if ($resource === false) {
             throw new RuntimeException(
@@ -87,9 +87,9 @@ final class JwtCrypto
             // Left-pad coordinates to full curve width (RFC 7518 §6.2.1.2) because OpenSSL omits leading zeros.
             return new JwksKey(
                 kid: $keyId,
-                kty: $algo->jwtKeyType(),
+                kty: $algo->jwkKeyType(),
                 alg: $algo->joseName(),
-                crv: $algo->jwtCurve(),
+                crv: $algo->jwkCurve(),
                 x: ZanUtils::base64UrlEncode(
                     data: str_pad(
                         string: $details['ec']['x'],
@@ -113,7 +113,7 @@ final class JwtCrypto
         // JWK requires unsigned big‑endian, so we strip it.
         return new JwksKey(
             kid: $keyId,
-            kty: $algo->jwtKeyType(),
+            kty: $algo->jwkKeyType(),
             alg: $algo->joseName(),
             n: ZanUtils::base64UrlEncode(
                 data: ltrim($details['rsa']['n'], "\0"),
@@ -167,6 +167,8 @@ final class JwtCrypto
      * verification format: raw 32 bytes for EdDSA, or SPKI PEM for ML-DSA.
      * Returns null if the byte length does not match or the algorithm does
      * not store raw keys in pairs.
+     *
+     * @internal
      */
     public static function rawToVerifyMaterial(Algo $algo, string $publicKey): ?string
     {
@@ -176,11 +178,11 @@ final class JwtCrypto
         $der = $algo->isMlDsa()
             ? SubjectPublicKeyInfo::mlDsa(algo: $algo, publicKey: $publicKey)
             : null;
-        return $der === null ? null : OpenSslUtils::der2PemPub(der: $der);
+        return $der === null ? null : OpenSslUtils::derToPemPublicKey(der: $der);
     }
 
     /** Converts an AKP JWK's `pub` field to SPKI PEM, or returns null if the length does not match. */
-    public static function jwkToPubKeyPemMlDsa(Algo $algo, JwksKey $key): ?string
+    private static function jwkToPubKeyPemMlDsa(Algo $algo, JwksKey $key): ?string
     {
         $publicKey = $key->pub === null
             ? null
@@ -188,10 +190,10 @@ final class JwtCrypto
         $der = $publicKey === null
             ? null
             : SubjectPublicKeyInfo::mlDsa(algo: $algo, publicKey: $publicKey);
-        return $der === null ? null : OpenSslUtils::der2PemPub(der: $der);
+        return $der === null ? null : OpenSslUtils::derToPemPublicKey(der: $der);
     }
 
-    public static function jwkToPubKeyBytesEdDSA(JwksKey $key): ?string
+    private static function jwkToPubKeyBytesEdDSA(JwksKey $key): ?string
     {
         if ($key->x === null) {
             return null;
@@ -207,7 +209,7 @@ final class JwtCrypto
      * Expects base64url-encoded coordinates and left-pads each to full curve
      * width because some issuers omit leading zero bytes.
      */
-    public static function jwkToPubKeyPemEc(Algo $algo, JwksKey $key): ?string
+    private static function jwkToPubKeyPemEc(Algo $algo, JwksKey $key): ?string
     {
         $length = $algo->ecCoordinateLength();
         if ($length === null || $key->x === null || $key->y === null) {
@@ -241,14 +243,14 @@ final class JwtCrypto
         $der = $algo === Algo::ES384
             ? SubjectPublicKeyInfo::p384(ecPoint: $point)
             : SubjectPublicKeyInfo::p256(ecPoint: $point);
-        return $der === null ? null : OpenSslUtils::der2PemPub(der: $der);
+        return $der === null ? null : OpenSslUtils::derToPemPublicKey(der: $der);
     }
 
     /**
      * RS256 JWK (n,e) → SPKI PEM.
      * Expects base64url n/e.
      */
-    public static function jwkToPubKeyPemRS256(JwksKey $key): ?string
+    private static function jwkToPubKeyPemRS256(JwksKey $key): ?string
     {
         if ($key->n === null || $key->e === null) {
             return null;
@@ -269,7 +271,7 @@ final class JwtCrypto
             return null;
         }
 
-        return OpenSslUtils::der2PemPub(
+        return OpenSslUtils::derToPemPublicKey(
             der: SubjectPublicKeyInfo::rsa(
                 rsaPublicKey: SubjectPublicKeyInfo::rsaPublicKey(
                     modulus: $n,

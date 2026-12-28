@@ -14,7 +14,7 @@ use function is_string;
  * keep only string entries so malformed issuer metadata fails with explicit
  * checks rather than TypeErrors.
  */
-final readonly class OpenIdConfigDoc
+final readonly class OpenIdConfiguration
 {
     /**
      * @param list<string> $id_token_signing_alg_values_supported
