@@ -21,6 +21,7 @@ use ZanHosting\ZanLingo\_dto\LocalizedStringFolder;
 use ZanHosting\ZanLingo\_interface\LocalizedStringPackage;
 use ZanHosting\ZanLingo\definition\LocalizedStringEnumDefinition;
 use ZanHosting\ZanUtils\ZanUtils;
+use function array_key_exists;
 use function array_map;
 use function array_values;
 use function count;
@@ -68,6 +69,13 @@ final class ZanJwt implements LocalizedStringPackage
 
     /** Default cache TTL in seconds when the issuer response does not specify one. */
     private const int DEFAULT_CACHE_SECONDS = 3600;
+
+    /**
+     * How long an issuer's keys aren't fetched again for a key ID they don't
+     * hold. Anyone can write a token with a made-up key ID, so without this
+     * each such token would cost two requests to the issuer.
+     */
+    private const int UNKNOWN_KEY_ID_FETCH_SECONDS = 60;
 
     private ZanCache $cache;
 
@@ -459,6 +467,10 @@ final class ZanJwt implements LocalizedStringPackage
         $audKey = JwtClaim::AUD->value;
         $expKey = JwtClaim::EXP->value;
 
+        // RFC 7515 §4.1.11: a token naming a header extension its reader doesn't understand must be refused, and none is understood here.
+        if (array_key_exists(key: 'crit', array: $header)) {
+            return 'Header: crit names an extension this reader does not support';
+        }
         $alg = $header[$algKey] ?? null;
         if (!is_string(value: $alg)) {
             return 'Header: alg must be a string';
@@ -639,11 +651,17 @@ final class ZanJwt implements LocalizedStringPackage
 
         $key = $jwks[$kid] ?? null;
         if (!$key) {
-            // Non-cached pull after key miss (rotation window)
+            // The issuer may have changed its keys: one worker fetches them again, and the others read what it cached.
+            $fetchesAgain = $this->cache->add(
+                key: "ZanJwt:v1:UnknownKeyIdFetch:$issuerCacheIdentity",
+                value: true,
+                ttl: self::UNKNOWN_KEY_ID_FETCH_SECONDS,
+            );
+            unset($this->pubJwksByIss[$issuerCacheIdentity]);
             $jwks = $this->getPubJwks(
                 issuer: $issuer,
                 publicAddressesOnly: $publicAddressesOnly,
-                checkCache: false,
+                checkCache: !$fetchesAgain,
             );
             if (!$jwks) {
                 $this->keySetNotLoaded = true;

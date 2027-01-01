@@ -55,6 +55,10 @@ $result = $jwt->verifyToken(
 
 If the issuer's address isn't public, `verifyToken()` stops immediately without retrying and returns the error message: "The issuer's address isn't public. If it's meant to be internal, pass `publicAddressesOnly: false` to `ZanJwt` or to the client that uses it."
 
+When a token names a key ID the issuer's cached keys don't hold, `verifyToken()` fetches them again, at most once a minute for each issuer. A key the issuer adds is therefore recognized within a minute.
+
+A token with a `crit` header is always rejected, because `zanjwt` supports no header extensions ([RFC 7515, section 4.1.11](https://www.rfc-editor.org/rfc/rfc7515#section-4.1.11)).
+
 ### Verifying a JWT with a known public key
 
 ```php
