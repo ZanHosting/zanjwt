@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace ZanHosting\ZanJwt;
 
+use SensitiveParameter;
 use Uri\InvalidUriException;
 use ZanHosting\ZanCache\_interface\ZanCache;
 use ZanHosting\ZanCache\ZanCacheDetector;
@@ -158,7 +159,7 @@ final class ZanJwt implements LocalizedStringPackage
      * @throws InvalidUriException
      */
     public function verifyToken(
-        ?string $token,
+        #[SensitiveParameter] ?string $token,
         string $expectedIssuer,
         string|array $expectedAudience,
         array $acceptedAlgos,
@@ -254,7 +255,7 @@ final class ZanJwt implements LocalizedStringPackage
      *     authenticating a user.
      */
     public function verifyTokenWithKey(
-        ?string $token,
+        #[SensitiveParameter] ?string $token,
         string $expectedIssuer,
         string|array $expectedAudience,
         Algo|AlgoPair $algo,
@@ -309,7 +310,7 @@ final class ZanJwt implements LocalizedStringPackage
      * Reads the unverified `alg` header, only to choose the key the token
      * must then be verified with. Returns null if malformed or unrecognized.
      */
-    public static function untrustedAlgorithm(string $token): Algo|AlgoPair|null
+    public static function untrustedAlgorithm(#[SensitiveParameter] string $token): Algo|AlgoPair|null
     {
         $parsed = self::parse(token: $token);
         $alg = $parsed instanceof ValidateTokenResult
@@ -325,7 +326,7 @@ final class ZanJwt implements LocalizedStringPackage
      * Reads the unverified `kid` header, only to find the key the token must
      * then be verified with. Returns null if malformed or missing.
      */
-    public static function untrustedKeyId(string $token): ?string
+    public static function untrustedKeyId(#[SensitiveParameter] string $token): ?string
     {
         $parsed = self::parse(token: $token);
         $kid = $parsed instanceof ValidateTokenResult
@@ -341,7 +342,7 @@ final class ZanJwt implements LocalizedStringPackage
      *
      * @return array<string, mixed>|null
      */
-    public static function untrustedClaims(string $token): ?array
+    public static function untrustedClaims(#[SensitiveParameter] string $token): ?array
     {
         $parsed = self::parse(token: $token);
         return $parsed instanceof ValidateTokenResult ? null : $parsed[4];
@@ -353,7 +354,7 @@ final class ZanJwt implements LocalizedStringPackage
      *
      * @return array{string, string, string, array<string, mixed>, array<string, mixed>, string}|ValidateTokenResult
      */
-    private static function parse(?string $token): array|ValidateTokenResult
+    private static function parse(#[SensitiveParameter] ?string $token): array|ValidateTokenResult
     {
         if (!$token) {
             return ValidateTokenResult::fail(
